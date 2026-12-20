@@ -1,0 +1,101 @@
+import Foundation
+
+public struct ASRTranscriptionResult: Equatable, Sendable {
+    public let text: String
+    public let providerName: String
+    public let didFallback: Bool
+
+    public init(text: String, providerName: String, didFallback: Bool) {
+        self.text = text
+        self.providerName = providerName
+        self.didFallback = didFallback
+    }
+}
+
+public enum ASRFailoverExecutor {
+    /// Returns true if 16 kHz 16-bit mono PCM contains at least 10 ms of speech-level energy (>= ~-36 dBFS).
+    public static func hasAudibleSpeech(_ pcmData: Data) -> Bool {
+        guard pcmData.count >= 3200 else { return false }
+        let sampleCount = pcmData.count / 2
+        var loudSamples = 0
+        return pcmData.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for i in 0..<sampleCount {
+                let lo = UInt16(bytes[i * 2])
+                let hi = UInt16(bytes[i * 2 + 1])
+                let sample = Int16(bitPattern: lo | (hi << 8))
+                if abs(Int(sample)) >= 500 {
+                    loudSamples += 1
+                    if loudSamples >= 160 {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    public static func execute(
+        profiles: [ASRProfile],
+        fullPCM: Data,
+        remainingPCM: Data,
+        primaryStreamingSession: StreamingASRSession?,
+        onSwitchingProvider: (@Sendable (String) -> Void)? = nil,
+        streamFinisher: (StreamingASRSession, Data) async throws -> String = { session, tail in
+            try await session.finish(finalPCM: tail)
+        },
+        bufferedRunner: (ASRProfile, Data) async throws -> String = { profile, pcm in
+            let client = HTTPASRClient()
+            return try await client.transcribe(pcmData: pcm, profile: profile)
+        }
+    ) async throws -> ASRTranscriptionResult {
+        let candidates = profiles.filter { $0.enabled && $0.hasValidCredentials }
+        guard !candidates.isEmpty else {
+            throw ASRError.missingCredentials
+        }
+
+        var lastError: Error = ASRError.missingCredentials
+
+        for (index, profile) in candidates.enumerated() {
+            if index > 0 {
+                onSwitchingProvider?(profile.name)
+            }
+
+            do {
+                let rawText: String
+                if index == 0, let session = primaryStreamingSession {
+                    rawText = try await streamFinisher(session, remainingPCM)
+                } else {
+                    rawText = try await bufferedRunner(profile, fullPCM)
+                }
+                let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty && hasAudibleSpeech(fullPCM) {
+                    if index + 1 < candidates.count {
+                        NSLog("[DotSay] ASR profile '%@' returned empty text for audible speech; failing over to next candidate.", profile.name)
+                        continue
+                    } else if index == 0, primaryStreamingSession != nil {
+                        NSLog("[DotSay] Single streaming ASR '%@' returned empty text for audible speech; replaying full PCM once.", profile.name)
+                        let replayed = try await bufferedRunner(profile, fullPCM).trimmingCharacters(in: .whitespacesAndNewlines)
+                        return ASRTranscriptionResult(
+                            text: replayed,
+                            providerName: profile.name,
+                            didFallback: false
+                        )
+                    }
+                }
+                return ASRTranscriptionResult(
+                    text: trimmed,
+                    providerName: profile.name,
+                    didFallback: index > 0
+                )
+            } catch ASRError.cancelled {
+                throw ASRError.cancelled
+            } catch {
+                NSLog("[DotSay] ASR profile '%@' failed: %@", profile.name, String(describing: error))
+                lastError = error
+            }
+        }
+
+        throw lastError
+    }
+}

@@ -1,0 +1,175 @@
+import SwiftUI
+import AppKit
+import CoreGraphics
+
+@MainActor
+private final class ShortcutRecorderModel: ObservableObject {
+    @Published var isRecording = false
+    var eventMonitor: Any?
+    var pendingSingleModifierKeyCode: UInt16?
+    var modifierWasChorded = false
+
+    deinit {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+}
+
+public struct ShortcutRecorderView: View {
+    @Binding var binding: HotkeyBinding?
+    var onCapturingChanged: (Bool) -> Void
+
+    @StateObject private var model = ShortcutRecorderModel()
+
+    public init(binding: Binding<HotkeyBinding?>, onCapturingChanged: @escaping (Bool) -> Void) {
+        self._binding = binding
+        self.onCapturingChanged = onCapturingChanged
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                if model.isRecording {
+                    stopRecording()
+                } else {
+                    startRecording()
+                }
+            } label: {
+                Text(displayText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.isRecording ? Color.accentColor : Color.primary)
+                    .frame(minWidth: 148)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(model.isRecording ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(model.isRecording ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+
+            if binding != nil && !model.isRecording {
+                Button("清除") {
+                    binding = nil
+                }
+                .controlSize(.small)
+            }
+
+            if model.isRecording {
+                Button("取消") {
+                    stopRecording()
+                }
+                .controlSize(.small)
+            }
+        }
+        .onDisappear {
+            if model.isRecording {
+                stopRecording()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            if model.isRecording {
+                stopRecording()
+            }
+        }
+    }
+
+    private var displayText: String {
+        if model.isRecording {
+            return "请按下目标键或组合键…"
+        }
+        return binding?.displayLabel ?? "未设置（点击录入）"
+    }
+
+    private func startRecording() {
+        stopRecording()
+        model.isRecording = true
+        model.pendingSingleModifierKeyCode = nil
+        model.modifierWasChorded = false
+        onCapturingChanged(true)
+
+        model.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            if event.type == .flagsChanged {
+                handleFlagsChanged(event)
+                return nil
+            } else if event.type == .keyDown {
+                handleKeyDown(event)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor = model.eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            model.eventMonitor = nil
+        }
+        if model.isRecording {
+            model.isRecording = false
+            onCapturingChanged(false)
+        }
+        model.pendingSingleModifierKeyCode = nil
+        model.modifierWasChorded = false
+    }
+
+    private func handleFlagsChanged(_ event: NSEvent) {
+        let keyCode = event.keyCode
+        let cgFlags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+        let normalized = HotkeyModifiers.normalized(cgFlags)
+        guard let targetFlag = HotkeyModifiers.modifierFlag(forKeyCode: keyCode) else { return }
+
+        let isDown = (normalized & targetFlag) != 0
+        if isDown {
+            let otherMods = normalized & ~targetFlag
+            if otherMods == 0 && model.pendingSingleModifierKeyCode == nil {
+                model.pendingSingleModifierKeyCode = keyCode
+                model.modifierWasChorded = false
+            } else {
+                model.modifierWasChorded = true
+            }
+        } else {
+            if model.pendingSingleModifierKeyCode == keyCode && !model.modifierWasChorded {
+                let label = HotkeyModifiers.displayName(forKeyCode: keyCode)
+                binding = HotkeyBinding(
+                    keyCode: keyCode,
+                    modifiers: targetFlag,
+                    isSingleModifier: true,
+                    displayLabel: label
+                )
+                stopRecording()
+            } else if normalized == 0 {
+                model.pendingSingleModifierKeyCode = nil
+                model.modifierWasChorded = false
+            }
+        }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) {
+        let keyCode = event.keyCode
+        let cgFlags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+        let normalized = HotkeyModifiers.normalized(cgFlags)
+
+        if keyCode == 53 && normalized == 0 {
+            stopRecording()
+            return
+        }
+
+        model.modifierWasChorded = true
+        model.pendingSingleModifierKeyCode = nil
+
+        let label = HotkeyModifiers.formatCombo(keyCode: keyCode, modifiers: normalized)
+        binding = HotkeyBinding(
+            keyCode: keyCode,
+            modifiers: normalized,
+            isSingleModifier: false,
+            displayLabel: label
+        )
+        stopRecording()
+    }
+}

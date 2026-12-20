@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+APP_NAME="DotSay"
+APP_VERSION="${APP_VERSION:-0.1.0}"
+BUNDLE_ID="${BUNDLE_ID:-com.dotsay.app}"
+BUILD_DIR="$PROJECT_DIR/build"
+APP_DIR="$BUILD_DIR/$APP_NAME.app"
+STAGE_DIR="$BUILD_DIR/dmg_stage"
+DMG_NAME="${APP_NAME}-${APP_VERSION}-macOS-Universal.dmg"
+DMG_PATH="$BUILD_DIR/$DMG_NAME"
+
+if [[ ! -d "$APP_DIR" ]]; then
+    echo "build/$APP_NAME.app not found; running build_app.sh first..."
+    "$SCRIPT_DIR/build_app.sh"
+fi
+
+echo "[1/4] Preparing staging folder..."
+rm -rf "$STAGE_DIR" "$DMG_PATH"
+mkdir -p "$STAGE_DIR"
+
+cp -R "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
+ln -s /Applications "$STAGE_DIR/Applications"
+
+echo "[2/4] Re-signing staged app with ad-hoc signature (strips personal developer cert)..."
+codesign --force --sign - --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
+codesign --verify --verbose=2 "$STAGE_DIR/$APP_NAME.app"
+
+cat > "$STAGE_DIR/首次打开说明.txt" <<'EOF'
+DotSay 安装与首次打开说明 / First Launch Guide
+(macOS 13+ · Apple Silicon & Intel Universal)
+
+[中文]
+1. 将 DotSay.app 拖入右侧「Applications（应用程序）」文件夹。
+2. 由于本开源版本使用 ad-hoc 签名，首次打开若 macOS 提示「无法验证开发者」或「已损坏」，
+   请在「终端」运行以下命令后重新双击打开：
+       xattr -cr /Applications/DotSay.app
+   （或在「系统设置 → 隐私与安全性」底部点击「仍要打开」。）
+3. 首次启动后，按 3 步引导授予以下权限：
+   - 麦克风 (Microphone)
+   - 输入监控 (Input Monitoring)
+   - 辅助功能 (Accessibility)
+4. 在设置「模型」页填入你自己的云端 API Key 即可使用。
+
+[English]
+1. Drag DotSay.app into the Applications folder.
+2. Because this open-source build is ad-hoc signed, if macOS says it cannot verify
+   the developer or that the app is damaged, run:
+       xattr -cr /Applications/DotSay.app
+   (Or click "Open Anyway" in System Settings → Privacy & Security.)
+3. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
+4. Add your own cloud API key(s) in Settings → Models to start dictating.
+EOF
+
+echo "[3/4] Creating compressed DMG ($DMG_NAME)..."
+hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"
+
+echo "[4/4] Cleaning up staging folder..."
+rm -rf "$STAGE_DIR"
+
+echo "Done: $DMG_PATH"
+ls -lh "$DMG_PATH"
+shasum -a 256 "$DMG_PATH"

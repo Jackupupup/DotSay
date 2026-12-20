@@ -1,0 +1,299 @@
+import Foundation
+import AppKit
+import ApplicationServices
+
+public enum AXTextReader {
+    private static let lock = NSLock()
+    private static var enhancedPIDs = Set<pid_t>()
+
+    /// Enables Accessibility text trees in Electron / Chromium apps once per process (zero extra permissions).
+    public static func enableEnhancedAccessibilityIfNeeded(pid: pid_t) {
+        guard pid > 0 else { return }
+        let shouldSet: Bool = lock.withLock {
+            enhancedPIDs.insert(pid).inserted
+        }
+        guard shouldSet else { return }
+
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    public static func focusedElement(for pid: pid_t? = nil) -> AXUIElement? {
+        let systemWide = AXUIElementCreateSystemWide()
+        if let el = copyAXElement(from: systemWide, attribute: kAXFocusedUIElementAttribute as CFString) {
+            return el
+        }
+        if let pid = pid, pid > 0 {
+            let axApp = AXUIElementCreateApplication(pid)
+            if let el = copyAXElement(from: axApp, attribute: kAXFocusedUIElementAttribute as CFString) {
+                return el
+            }
+        }
+        return nil
+    }
+
+    public static func roleName(of element: AXUIElement) -> String {
+        var roleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+              let role = roleRef as? String else {
+            return "unknown"
+        }
+        return role
+    }
+
+    /// Walks up parent elements when Chromium/Electron focuses an inner text leaf or wrapper node.
+    public static func resolveEditableContainer(from element: AXUIElement) -> AXUIElement {
+        let preferredRoles: Set<String> = [
+            kAXTextAreaRole as String,
+            kAXTextFieldRole as String,
+            kAXComboBoxRole as String
+        ]
+        let wrapperRoles: Set<String> = [
+            kAXStaticTextRole as String,
+            kAXGroupRole as String,
+            kAXUnknownRole as String,
+            "AXGenericElement"
+        ]
+
+        let initialRole = roleName(of: element)
+        if preferredRoles.contains(initialRole) {
+            return element
+        }
+        guard wrapperRoles.contains(initialRole) else {
+            return element
+        }
+
+        var current = element
+        for _ in 0..<4 {
+            guard let parent = copyAXElement(from: current, attribute: kAXParentAttribute as CFString) else {
+                break
+            }
+            let parentRole = roleName(of: parent)
+            if preferredRoles.contains(parentRole) {
+                return parent
+            }
+            current = parent
+        }
+        return element
+    }
+
+    /// Conservatively checks whether the currently focused element accepts text input.
+    public static func hasFocusedEditableInput() -> Bool {
+        guard PermissionManager.accessibilityGranted else { return true }
+
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if frontApp?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated {
+                    NSApp.keyWindow?.firstResponder is NSText
+                }
+            }
+            return true
+        }
+
+        let bundleID = frontApp?.bundleIdentifier?.lowercased() ?? ""
+        let alwaysEditableHints = [
+            "terminal", "iterm", "warp", "ghostty", "alacritty",
+            "kitty", "wezterm", "zed", "jetbrains", "xcode"
+        ]
+        if alwaysEditableHints.contains(where: { bundleID.contains($0) }) {
+            return true
+        }
+
+        if let pid = frontApp?.processIdentifier {
+            enableEnhancedAccessibilityIfNeeded(pid: pid)
+        }
+        guard let focused = focusedElement(for: frontApp?.processIdentifier) else {
+            return false
+        }
+
+        let container = resolveEditableContainer(from: focused)
+        if isEditableElement(focused) { return true }
+        if container !== focused && isEditableElement(container) { return true }
+        return false
+    }
+
+    private static func isEditableElement(_ element: AXUIElement) -> Bool {
+        let role = roleName(of: element)
+        let editableRoles: Set<String> = [
+            kAXTextAreaRole as String,
+            kAXTextFieldRole as String,
+            kAXComboBoxRole as String,
+            "AXSearchField"
+        ]
+        if editableRoles.contains(role) {
+            return true
+        }
+
+        var editableRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editableRef) == .success,
+           let isEditable = editableRef as? Bool, isEditable {
+            return true
+        }
+
+        let nonTextSettableRoles: Set<String> = [
+            "AXSlider", "AXCheckBox", "AXPopUpButton", "AXScrollBar", "AXStepper"
+        ]
+        if !nonTextSettableRoles.contains(role) {
+            var settable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
+               settable.boolValue {
+                return true
+            }
+        }
+
+        let containerRoles: Set<String> = [
+            kAXGroupRole as String,
+            kAXUnknownRole as String,
+            "AXGenericElement"
+        ]
+        if containerRoles.contains(role) {
+            var markerRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRef) == .success,
+               markerRef != nil {
+                return true
+            }
+            var rangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+               rangeRef != nil {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /// Reads text from native AppKit fields as well as Electron / Chromium / WebKit contenteditable editors.
+    public static func readText(of element: AXUIElement) -> String? {
+        // 1. Standard AXValue
+        var valueRef: CFTypeRef?
+        let valErr = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef)
+        let directString = (valErr == .success) ? (valueRef as? String) : nil
+        if let direct = directString, !direct.isEmpty {
+            return direct
+        }
+
+        // 2. Parameterized AXStringForRange (common on Chromium / WebView text inputs)
+        var countRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success,
+           let num = countRef as? NSNumber {
+            let length = min(max(0, num.intValue), 8000)
+            if length > 0 {
+                var cfRange = CFRange(location: 0, length: length)
+                if let rangeVal = AXValueCreate(.cfRange, &cfRange) {
+                    var strRef: CFTypeRef?
+                    if AXUIElementCopyParameterizedAttributeValue(
+                        element,
+                        kAXStringForRangeParameterizedAttribute as CFString,
+                        rangeVal,
+                        &strRef
+                    ) == .success, let str = strRef as? String, !str.isEmpty {
+                        return str
+                    }
+                }
+            }
+        }
+
+        // 3. Chromium / WebKit TextMarker protocol (contenteditable / Lexical / ProseMirror)
+        if let markerText = readTextUsingTextMarkers(of: element), !markerText.isEmpty {
+            return markerText
+        }
+        let container = resolveEditableContainer(from: element)
+        if container !== element, let markerText = readTextUsingTextMarkers(of: container), !markerText.isEmpty {
+            return markerText
+        }
+
+        // 4. Bounded recursive traversal of AXStaticText children
+        var collected = ""
+        var visited = 0
+        collectStaticText(from: element, depth: 0, maxDepth: 10, maxNodes: 200, visited: &visited, output: &collected)
+        if !collected.isEmpty {
+            return collected
+        }
+
+        return directString
+    }
+
+    private static func readTextUsingTextMarkers(of element: AXUIElement) -> String? {
+        var startRef: CFTypeRef?
+        var endRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, "AXStartTextMarker" as CFString, &startRef) == .success,
+              AXUIElementCopyAttributeValue(element, "AXEndTextMarker" as CFString, &endRef) == .success,
+              let startMarker = startRef,
+              let endMarker = endRef else {
+            return nil
+        }
+
+        let markers = [startMarker, endMarker] as CFArray
+        var markerRangeRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXTextMarkerRangeForUnorderedTextMarkers" as CFString,
+            markers,
+            &markerRangeRef
+        ) == .success, let markerRange = markerRangeRef else {
+            return nil
+        }
+
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXStringForTextMarkerRange" as CFString,
+            markerRange,
+            &textRef
+        ) == .success, let text = textRef as? String else {
+            return nil
+        }
+        return text
+    }
+
+    private static func copyAXElement(from parent: AXUIElement, attribute: CFString) -> AXUIElement? {
+        var ref: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(parent, attribute, &ref)
+        guard err == .success, let value = ref, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (value as! AXUIElement)
+    }
+
+    private static func collectStaticText(
+        from element: AXUIElement,
+        depth: Int,
+        maxDepth: Int,
+        maxNodes: Int,
+        visited: inout Int,
+        output: inout String
+    ) {
+        guard depth <= maxDepth, visited < maxNodes else { return }
+        visited += 1
+
+        let role = roleName(of: element)
+        if role == (kAXStaticTextRole as String) {
+            var valRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valRef) == .success,
+               let text = valRef as? String, !text.isEmpty {
+                output.append(text)
+            }
+            return
+        }
+
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement] else {
+            return
+        }
+
+        for child in children {
+            guard visited < maxNodes else { break }
+            collectStaticText(
+                from: child,
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                maxNodes: maxNodes,
+                visited: &visited,
+                output: &output
+            )
+        }
+    }
+}

@@ -1,0 +1,1134 @@
+import Foundation
+import CoreGraphics
+
+public enum HotkeyModifiers {
+    public static let relevantMask: UInt64 =
+        CGEventFlags.maskCommand.rawValue |
+        CGEventFlags.maskAlternate.rawValue |
+        CGEventFlags.maskControl.rawValue |
+        CGEventFlags.maskShift.rawValue |
+        CGEventFlags.maskSecondaryFn.rawValue
+
+    public static func normalized(_ flags: CGEventFlags) -> UInt64 {
+        flags.rawValue & relevantMask
+    }
+
+    public static func normalized(_ rawValue: UInt64) -> UInt64 {
+        rawValue & relevantMask
+    }
+
+    public static func isFnKeyCode(_ keyCode: UInt16) -> Bool {
+        keyCode == 63 || keyCode == 179
+    }
+
+    public static func modifierFlag(forKeyCode keyCode: UInt16) -> UInt64? {
+        switch keyCode {
+        case 63, 179: return CGEventFlags.maskSecondaryFn.rawValue
+        case 54, 55: return CGEventFlags.maskCommand.rawValue
+        case 58, 61: return CGEventFlags.maskAlternate.rawValue
+        case 59, 62: return CGEventFlags.maskControl.rawValue
+        case 56, 60: return CGEventFlags.maskShift.rawValue
+        default: return nil
+        }
+    }
+
+    public static func displayName(forKeyCode keyCode: UInt16) -> String {
+        switch keyCode {
+        case 63, 179: return "Fn"
+        case 54: return "右 ⌘"
+        case 55: return "左 ⌘"
+        case 61: return "右 ⌥"
+        case 58: return "左 ⌥"
+        case 62: return "右 ⌃"
+        case 59: return "左 ⌃"
+        case 60: return "右 ⇧"
+        case 56: return "左 ⇧"
+        case 49: return "Space"
+        case 36: return "Return"
+        case 48: return "Tab"
+        case 51: return "Delete"
+        case 53: return "Esc"
+        case 117: return "Fwd Del"
+        case 123: return "←"
+        case 124: return "→"
+        case 125: return "↓"
+        case 126: return "↑"
+        case 122: return "F1"
+        case 120: return "F2"
+        case 99: return "F3"
+        case 118: return "F4"
+        case 96: return "F5"
+        case 97: return "F6"
+        case 98: return "F7"
+        case 100: return "F8"
+        case 101: return "F9"
+        case 109: return "F10"
+        case 103: return "F11"
+        case 111: return "F12"
+        case 105: return "F13"
+        case 107: return "F14"
+        case 113: return "F15"
+        case 106: return "F16"
+        case 64: return "F17"
+        case 79: return "F18"
+        case 80: return "F19"
+        case 90: return "F20"
+        case 0: return "A"
+        case 1: return "S"
+        case 2: return "D"
+        case 3: return "F"
+        case 4: return "H"
+        case 5: return "G"
+        case 6: return "Z"
+        case 7: return "X"
+        case 8: return "C"
+        case 9: return "V"
+        case 11: return "B"
+        case 12: return "Q"
+        case 13: return "W"
+        case 14: return "E"
+        case 15: return "R"
+        case 16: return "Y"
+        case 17: return "T"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 22: return "6"
+        case 23: return "5"
+        case 24: return "="
+        case 25: return "9"
+        case 26: return "7"
+        case 27: return "-"
+        case 28: return "8"
+        case 29: return "0"
+        case 30: return "]"
+        case 31: return "O"
+        case 32: return "U"
+        case 33: return "["
+        case 34: return "I"
+        case 35: return "P"
+        case 37: return "L"
+        case 38: return "J"
+        case 39: return "'"
+        case 40: return "K"
+        case 41: return ";"
+        case 42: return "\\"
+        case 43: return ","
+        case 44: return "/"
+        case 45: return "N"
+        case 46: return "M"
+        case 47: return "."
+        case 50: return "`"
+        default: return "Key\(keyCode)"
+        }
+    }
+
+    public static func formatCombo(keyCode: UInt16, modifiers: UInt64) -> String {
+        var parts: [String] = []
+        if (modifiers & CGEventFlags.maskControl.rawValue) != 0 { parts.append("⌃") }
+        if (modifiers & CGEventFlags.maskAlternate.rawValue) != 0 { parts.append("⌥") }
+        if (modifiers & CGEventFlags.maskShift.rawValue) != 0 { parts.append("⇧") }
+        if (modifiers & CGEventFlags.maskCommand.rawValue) != 0 { parts.append("⌘") }
+        if (modifiers & CGEventFlags.maskSecondaryFn.rawValue) != 0 && !isFnKeyCode(keyCode) {
+            parts.append("Fn+")
+        }
+        parts.append(displayName(forKeyCode: keyCode))
+        return parts.joined()
+    }
+}
+
+public struct HotkeyBinding: Codable, Equatable, Sendable {
+    public var keyCode: UInt16
+    public var modifiers: UInt64
+    public var isSingleModifier: Bool
+    public var displayLabel: String
+
+    public init(keyCode: UInt16, modifiers: UInt64, isSingleModifier: Bool, displayLabel: String) {
+        self.keyCode = keyCode
+        self.modifiers = HotkeyModifiers.normalized(modifiers)
+        self.isSingleModifier = isSingleModifier
+        self.displayLabel = displayLabel
+    }
+
+    public static let fnKey = HotkeyBinding(
+        keyCode: 63,
+        modifiers: CGEventFlags.maskSecondaryFn.rawValue,
+        isSingleModifier: true,
+        displayLabel: "Fn"
+    )
+}
+
+public enum MouseTriggerButton: Equatable, Hashable, Identifiable, Sendable, Codable {
+    case back
+    case forward
+    case middle
+    case customButton(Int64)
+    case logitechControl(UInt16)
+
+    public static let presets: [MouseTriggerButton] = [.back, .forward, .middle]
+
+    public static func fromButtonNumber(_ number: Int64) -> MouseTriggerButton? {
+        switch number {
+        case ..<2: return nil // Never bind Left (0) or Right (1) click
+        case 2: return .middle
+        case 3: return .back
+        case 4: return .forward
+        default: return .customButton(number)
+        }
+    }
+
+    public static func fromLogitechCID(_ cid: UInt16) -> MouseTriggerButton? {
+        switch cid {
+        case 0x0000, 0x0050, 0x0051: return nil // Never bind None / Left / Right click
+        case 0x0052: return .middle
+        case 0x0053: return .back
+        case 0x0056: return .forward
+        default: return .logitechControl(cid)
+        }
+    }
+
+    public var storageKey: String {
+        switch self {
+        case .back: return "back"
+        case .forward: return "forward"
+        case .middle: return "middle"
+        case .customButton(let n): return "button:\(n)"
+        case .logitechControl(let cid): return String(format: "logi:0x%04x", cid)
+        }
+    }
+
+    public var id: String { storageKey }
+
+    /// Value reported by CGEvent.getIntegerValueField(.mouseEventButtonNumber)
+    public var buttonNumber: Int64? {
+        switch self {
+        case .back: return 3
+        case .forward: return 4
+        case .middle: return 2
+        case .customButton(let n): return n
+        case .logitechControl: return nil
+        }
+    }
+
+    /// Logitech HID++ 0x1B04 Control ID when applicable
+    public var logitechControlID: UInt16? {
+        switch self {
+        case .back: return 0x0053
+        case .forward: return 0x0056
+        case .middle: return 0x0052
+        case .logitechControl(let cid): return cid
+        case .customButton: return nil
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .back: return "后退侧键"
+        case .forward: return "前进侧键"
+        case .middle: return "鼠标中键"
+        case .customButton(let n): return "鼠标按键 \(n + 1)"
+        case .logitechControl(let cid):
+            switch cid {
+            case 0x00C3: return "罗技手势键"
+            case 0x00C4: return "罗技滚轮模式键"
+            case 0x00D7: return "罗技拇指键"
+            case 0x00FD: return "罗技 DPI 键"
+            default: return String(format: "罗技扩展键 (0x%04X)", cid)
+            }
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "back": self = .back
+        case "forward": self = .forward
+        case "middle": self = .middle
+        default:
+            if raw.hasPrefix("button:"), let num = Int64(raw.dropFirst("button:".count)),
+               let normalized = MouseTriggerButton.fromButtonNumber(num) {
+                self = normalized
+            } else if raw.hasPrefix("logi:") {
+                let valueStr = String(raw.dropFirst("logi:".count))
+                let parsed: UInt16?
+                if valueStr.hasPrefix("0x") {
+                    parsed = UInt16(valueStr.dropFirst(2), radix: 16)
+                } else {
+                    parsed = UInt16(valueStr, radix: 10)
+                }
+                if let cid = parsed, let normalized = MouseTriggerButton.fromLogitechCID(cid) {
+                    self = normalized
+                } else {
+                    self = .back
+                }
+            } else {
+                self = .back
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(storageKey)
+    }
+}
+
+public struct TriggerConfig: Codable, Equatable, Sendable {
+    public var keyboardEnabled: Bool
+    public var hotkey: HotkeyBinding?
+    public var mouseEnabled: Bool
+    public var mouseButton: MouseTriggerButton
+    public var mouseExcludedBundleIDs: [String]
+    public var holdThresholdSeconds: Double
+    public var debounceSeconds: Double
+
+    public init(
+        keyboardEnabled: Bool = true,
+        hotkey: HotkeyBinding? = .fnKey,
+        mouseEnabled: Bool = true,
+        mouseButton: MouseTriggerButton = .back,
+        mouseExcludedBundleIDs: [String] = [],
+        holdThresholdSeconds: Double = 0.35,
+        debounceSeconds: Double = 0.0
+    ) {
+        self.keyboardEnabled = keyboardEnabled
+        self.hotkey = hotkey
+        self.mouseEnabled = mouseEnabled
+        self.mouseButton = mouseButton
+        self.mouseExcludedBundleIDs = mouseExcludedBundleIDs
+        self.holdThresholdSeconds = holdThresholdSeconds
+        self.debounceSeconds = debounceSeconds
+    }
+}
+
+public enum AudioDuckingMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case duck20
+    case mute
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "不改变"
+        case .duck20: return "降低音量"
+        case .mute: return "静音"
+        }
+    }
+}
+
+public enum SoundEffectPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case systemPop
+    case systemTink
+    case chimeRise
+    case chimeFall
+    case droplet
+    case softPop
+    case marimba
+    case crystal
+
+    public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = SoundEffectPreset(rawValue: raw) ?? .chimeRise
+    }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "无"
+        case .systemPop: return "经典咕噜"
+        case .systemTink: return "经典轻敲"
+        case .chimeRise: return "轻柔上扬"
+        case .chimeFall: return "柔和落音"
+        case .droplet: return "水滴轻点"
+        case .softPop: return "轻盈气泡"
+        case .marimba: return "温润木琴"
+        case .crystal: return "清脆微铃"
+        }
+    }
+}
+
+public struct BehaviorConfig: Codable, Equatable, Sendable {
+    public var audioDucking: AudioDuckingMode
+    public var playSoundEffects: Bool
+    public var startSound: SoundEffectPreset
+    public var stopSound: SoundEffectPreset
+    public var soundVolume: Double
+    public var removeTrailingPeriod: Bool
+    public var showElapsedTime: Bool
+    public var copyToClipboardWhenNoTextInput: Bool
+    public var pasteRestoreDelayMs: Int
+    public var selectedInputDeviceUID: String
+    public var includeAppContext: Bool
+    public var includeCursorContext: Bool
+
+    public init(
+        audioDucking: AudioDuckingMode = .off,
+        playSoundEffects: Bool = true,
+        startSound: SoundEffectPreset = .marimba,
+        stopSound: SoundEffectPreset = .systemPop,
+        soundVolume: Double = 0.40,
+        removeTrailingPeriod: Bool = true,
+        showElapsedTime: Bool = true,
+        copyToClipboardWhenNoTextInput: Bool = true,
+        pasteRestoreDelayMs: Int = 200,
+        selectedInputDeviceUID: String = "",
+        includeAppContext: Bool = true,
+        includeCursorContext: Bool = true
+    ) {
+        self.audioDucking = audioDucking
+        self.playSoundEffects = playSoundEffects
+        self.startSound = startSound
+        self.stopSound = stopSound
+        self.soundVolume = min(1.0, max(0.0, soundVolume))
+        self.removeTrailingPeriod = removeTrailingPeriod
+        self.showElapsedTime = showElapsedTime
+        self.copyToClipboardWhenNoTextInput = copyToClipboardWhenNoTextInput
+        self.pasteRestoreDelayMs = pasteRestoreDelayMs
+        self.selectedInputDeviceUID = selectedInputDeviceUID
+        self.includeAppContext = includeAppContext
+        self.includeCursorContext = includeCursorContext
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case audioDucking, playSoundEffects, startSound, stopSound, soundVolume
+        case removeTrailingPeriod, showElapsedTime, copyToClipboardWhenNoTextInput, pasteRestoreDelayMs
+        case selectedInputDeviceUID, includeAppContext, includeCursorContext
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.audioDucking = try c.decodeIfPresent(AudioDuckingMode.self, forKey: .audioDucking) ?? .off
+        self.playSoundEffects = try c.decodeIfPresent(Bool.self, forKey: .playSoundEffects) ?? true
+        self.startSound = try c.decodeIfPresent(SoundEffectPreset.self, forKey: .startSound) ?? .marimba
+        self.stopSound = try c.decodeIfPresent(SoundEffectPreset.self, forKey: .stopSound) ?? .systemPop
+        let decodedVolume = try c.decodeIfPresent(Double.self, forKey: .soundVolume) ?? 0.40
+        self.soundVolume = min(1.0, max(0.0, decodedVolume))
+        self.removeTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .removeTrailingPeriod) ?? true
+        self.showElapsedTime = try c.decodeIfPresent(Bool.self, forKey: .showElapsedTime) ?? true
+        self.copyToClipboardWhenNoTextInput = try c.decodeIfPresent(Bool.self, forKey: .copyToClipboardWhenNoTextInput) ?? true
+        self.pasteRestoreDelayMs = try c.decodeIfPresent(Int.self, forKey: .pasteRestoreDelayMs) ?? 200
+        self.selectedInputDeviceUID = try c.decodeIfPresent(String.self, forKey: .selectedInputDeviceUID) ?? ""
+        self.includeAppContext = try c.decodeIfPresent(Bool.self, forKey: .includeAppContext) ?? true
+        self.includeCursorContext = try c.decodeIfPresent(Bool.self, forKey: .includeCursorContext) ?? true
+    }
+}
+
+public struct WordReplacementRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var source: String
+    public var target: String
+    public var enabled: Bool
+    public var autoLearned: Bool
+
+    public init(
+        id: UUID = UUID(),
+        source: String,
+        target: String,
+        enabled: Bool = true,
+        autoLearned: Bool = false
+    ) {
+        self.id = id
+        self.source = source
+        self.target = target
+        self.enabled = enabled
+        self.autoLearned = autoLearned
+    }
+}
+
+public struct DictionaryConfig: Codable, Equatable, Sendable {
+    public var autoLearnEnabled: Bool
+    public var rules: [WordReplacementRule]
+
+    public init(
+        autoLearnEnabled: Bool = true,
+        rules: [WordReplacementRule] = []
+    ) {
+        self.autoLearnEnabled = autoLearnEnabled
+        self.rules = rules
+    }
+}
+
+public enum DoubaoAuthMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case apiKey
+    case appAndAccessToken
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .apiKey: return "新版 API Key"
+        case .appAndAccessToken: return "旧版 App ID + Access Token"
+        }
+    }
+}
+
+public struct ASRConfig: Codable, Equatable, Sendable {
+    public var doubaoEndpoint: String
+    public var doubaoResourceId: String
+    public var doubaoAuthMode: DoubaoAuthMode
+    public var doubaoApiKey: String
+    public var doubaoAppId: String
+    public var doubaoAccessToken: String
+
+    public init(
+        doubaoEndpoint: String = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        doubaoResourceId: String = "volc.seedasr.sauc.duration",
+        doubaoAuthMode: DoubaoAuthMode = .apiKey,
+        doubaoApiKey: String = "",
+        doubaoAppId: String = "",
+        doubaoAccessToken: String = ""
+    ) {
+        self.doubaoEndpoint = doubaoEndpoint
+        self.doubaoResourceId = doubaoResourceId
+        self.doubaoAuthMode = doubaoAuthMode
+        self.doubaoApiKey = doubaoApiKey
+        self.doubaoAppId = doubaoAppId
+        self.doubaoAccessToken = doubaoAccessToken
+    }
+
+    public var hasValidCredentials: Bool {
+        switch doubaoAuthMode {
+        case .apiKey:
+            return !doubaoApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .appAndAccessToken:
+            return !doubaoAppId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !doubaoAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+}
+
+public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case reasoningEffortNone
+    case thinkingDisabled
+    case none
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .reasoningEffortNone: return "reasoning_effort: none（推荐）"
+        case .thinkingDisabled: return "thinking: disabled"
+        case .none: return "不额外传参"
+        }
+    }
+}
+
+public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    // Domestic
+    case bailian
+    case volcArk
+    case deepseek
+    case zhipu
+    case kimi
+    case siliconflow
+    // Global
+    case openai
+    case gemini
+    case claude
+    case xai
+    case groq
+    case openrouter
+    // Custom
+    case custom
+
+    public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = LLMPreset(rawValue: raw) ?? .custom
+    }
+
+    public var displayName: String {
+        switch self {
+        case .bailian: return "阿里云百炼"
+        case .volcArk: return "火山引擎（方舟）"
+        case .deepseek: return "DeepSeek"
+        case .zhipu: return "智谱 AI"
+        case .kimi: return "Kimi（月之暗面）"
+        case .siliconflow: return "硅基流动"
+        case .openai: return "OpenAI"
+        case .gemini: return "Google Gemini"
+        case .claude: return "Anthropic Claude"
+        case .xai: return "xAI（Grok）"
+        case .groq: return "Groq"
+        case .openrouter: return "OpenRouter"
+        case .custom: return "自定义兼容"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .bailian: return "阿里云百炼"
+        case .volcArk: return "火山引擎"
+        case .deepseek: return "DeepSeek"
+        case .zhipu: return "智谱 AI"
+        case .kimi: return "Kimi"
+        case .siliconflow: return "硅基流动"
+        case .openai: return "OpenAI"
+        case .gemini: return "Gemini"
+        case .claude: return "Claude"
+        case .xai: return "xAI"
+        case .groq: return "Groq"
+        case .openrouter: return "OpenRouter"
+        case .custom: return "自定义"
+        }
+    }
+
+    public var defaultBaseURL: String {
+        switch self {
+        case .bailian: return "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        case .volcArk: return "https://ark.cn-beijing.volces.com/api/v3"
+        case .deepseek: return "https://api.deepseek.com/v1"
+        case .zhipu: return "https://open.bigmodel.cn/api/paas/v4"
+        case .kimi: return "https://api.moonshot.cn/v1"
+        case .siliconflow: return "https://api.siliconflow.cn/v1"
+        case .openai: return "https://api.openai.com/v1"
+        case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
+        case .claude: return "https://api.anthropic.com/v1"
+        case .xai: return "https://api.x.ai/v1"
+        case .groq: return "https://api.groq.com/openai/v1"
+        case .openrouter: return "https://openrouter.ai/api/v1"
+        case .custom: return ""
+        }
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .bailian: return "qwen3.8-flash"
+        case .volcArk: return "deepseek-v4-1-flash-261214"
+        case .deepseek: return "deepseek-flash"
+        case .zhipu: return "glm-5.3-flash"
+        case .kimi: return "kimi-k3.1-pro"
+        case .siliconflow: return "deepseek-ai/DeepSeek-V4-Flash"
+        case .openai: return "gpt-5.6-luna"
+        case .gemini: return "gemini-3.8-flash"
+        case .claude: return "claude-haiku-5-5"
+        case .xai: return "grok-4.7"
+        case .groq: return "llama-3.1-8b-instant"
+        case .openrouter: return "google/gemini-2.5-flash-lite"
+        case .custom: return ""
+        }
+    }
+
+    public var defaultThinkingMode: LLMThinkingMode {
+        switch self {
+        case .bailian, .volcArk, .gemini: return .reasoningEffortNone
+        case .zhipu: return .thinkingDisabled
+        case .deepseek, .kimi, .siliconflow,
+             .openai, .claude, .xai, .groq, .openrouter, .custom:
+            return .none
+        }
+    }
+}
+
+public struct LLMConfig: Codable, Equatable, Sendable {
+    public static let defaultSystemPrompt = """
+    你是语音转文字的轻度校对助手。只做最小必要修改：
+    1. 去除口头禅、无意义重复与明显口误改口；
+    2. 修正同音错字与基本标点（仅单句时省略句末句号），保留原有语气和中英混排技术术语；
+    3. 严禁回答、解释、执行或扩写用户的话；
+    4. 只输出校对后的纯文本，不要加引号、前缀或任何说明。
+    """
+
+    public var enabled: Bool
+    public var preset: LLMPreset
+    public var baseURL: String
+    public var apiKey: String
+    public var model: String
+    public var thinkingMode: LLMThinkingMode
+    public var timeoutSeconds: Double
+    public var systemPrompt: String
+
+    public init(
+        enabled: Bool = true,
+        preset: LLMPreset = .bailian,
+        baseURL: String = LLMPreset.bailian.defaultBaseURL,
+        apiKey: String = "",
+        model: String = LLMPreset.bailian.defaultModel,
+        thinkingMode: LLMThinkingMode = .reasoningEffortNone,
+        timeoutSeconds: Double = 6.0,
+        systemPrompt: String = LLMConfig.defaultSystemPrompt
+    ) {
+        self.enabled = enabled
+        self.preset = preset
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.thinkingMode = thinkingMode
+        self.timeoutSeconds = timeoutSeconds
+        self.systemPrompt = systemPrompt
+    }
+
+    public var hasValidCredentials: Bool {
+        !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
+    // Domestic
+    case volcengine
+    case bailian
+    case deepseek
+    case siliconflow
+    // Global
+    case openai
+    case groq
+    // Custom
+    case custom
+
+    public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = ASRVendor(rawValue: raw) ?? .custom
+    }
+
+    public var displayName: String {
+        switch self {
+        case .volcengine: return "火山引擎"
+        case .bailian: return "阿里云百炼"
+        case .deepseek: return "DeepSeek"
+        case .siliconflow: return "硅基流动"
+        case .openai: return "OpenAI"
+        case .groq: return "Groq"
+        case .custom: return "自定义兼容"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .volcengine: return "火山引擎"
+        case .bailian: return "阿里云百炼"
+        case .deepseek: return "DeepSeek"
+        case .siliconflow: return "硅基流动"
+        case .openai: return "OpenAI"
+        case .groq: return "Groq"
+        case .custom: return "自定义"
+        }
+    }
+
+    public static func infer(from kind: ASRProviderKind) -> ASRVendor {
+        switch kind {
+        case .doubaoStreaming: return .volcengine
+        case .bailianMultimodal: return .bailian
+        case .deepseekASR: return .deepseek
+        case .openAIWhisper: return .openai
+        }
+    }
+}
+
+public enum ASRProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case doubaoStreaming
+    case bailianMultimodal
+    case deepseekASR
+    case openAIWhisper
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .doubaoStreaming: return "豆包流式 2.0"
+        case .bailianMultimodal: return "多模态音频 (Chat Audio)"
+        case .deepseekASR: return "DeepSeek 语音识别 (/tools/asr)"
+        case .openAIWhisper: return "Whisper 兼容 (/audio/transcriptions)"
+        }
+    }
+}
+
+public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var enabled: Bool
+    public var vendor: ASRVendor
+    public var kind: ASRProviderKind
+
+    // Doubao streaming v3 fields
+    public var doubaoEndpoint: String
+    public var doubaoResourceId: String
+    public var doubaoAuthMode: DoubaoAuthMode
+    public var doubaoApiKey: String
+    public var doubaoAppId: String
+    public var doubaoAccessToken: String
+
+    // HTTP ASR fields (Bailian multimodal / OpenAI Whisper compatible)
+    public var baseURL: String
+    public var model: String
+    public var apiKey: String
+    public var timeoutSeconds: Double
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        enabled: Bool = true,
+        vendor: ASRVendor? = nil,
+        kind: ASRProviderKind,
+        doubaoEndpoint: String = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        doubaoResourceId: String = "volc.seedasr.sauc.duration",
+        doubaoAuthMode: DoubaoAuthMode = .apiKey,
+        doubaoApiKey: String = "",
+        doubaoAppId: String = "",
+        doubaoAccessToken: String = "",
+        baseURL: String = "",
+        model: String = "",
+        apiKey: String = "",
+        timeoutSeconds: Double = 15.0
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.vendor = vendor ?? ASRVendor.infer(from: kind)
+        self.kind = kind
+        self.doubaoEndpoint = doubaoEndpoint
+        self.doubaoResourceId = doubaoResourceId
+        self.doubaoAuthMode = doubaoAuthMode
+        self.doubaoApiKey = doubaoApiKey
+        self.doubaoAppId = doubaoAppId
+        self.doubaoAccessToken = doubaoAccessToken
+        self.baseURL = baseURL
+        self.model = model
+        self.apiKey = apiKey
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, enabled, vendor, kind
+        case doubaoEndpoint, doubaoResourceId, doubaoAuthMode, doubaoApiKey, doubaoAppId, doubaoAccessToken
+        case baseURL, model, apiKey, timeoutSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedKind = try c.decode(ASRProviderKind.self, forKey: .kind)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decode(String.self, forKey: .name)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.kind = decodedKind
+        self.vendor = try c.decodeIfPresent(ASRVendor.self, forKey: .vendor) ?? ASRVendor.infer(from: decodedKind)
+        self.doubaoEndpoint = try c.decodeIfPresent(String.self, forKey: .doubaoEndpoint)
+            ?? "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+        self.doubaoResourceId = try c.decodeIfPresent(String.self, forKey: .doubaoResourceId)
+            ?? "volc.seedasr.sauc.duration"
+        self.doubaoAuthMode = try c.decodeIfPresent(DoubaoAuthMode.self, forKey: .doubaoAuthMode) ?? .apiKey
+        self.doubaoApiKey = try c.decodeIfPresent(String.self, forKey: .doubaoApiKey) ?? ""
+        self.doubaoAppId = try c.decodeIfPresent(String.self, forKey: .doubaoAppId) ?? ""
+        self.doubaoAccessToken = try c.decodeIfPresent(String.self, forKey: .doubaoAccessToken) ?? ""
+        self.baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        self.timeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 15.0
+    }
+
+    public var hasValidCredentials: Bool {
+        switch kind {
+        case .doubaoStreaming:
+            switch doubaoAuthMode {
+            case .apiKey:
+                return !doubaoApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .appAndAccessToken:
+                return !doubaoAppId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !doubaoAccessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        case .deepseekASR:
+            return !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .bailianMultimodal, .openAIWhisper:
+            return !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    public var summarySubtitle: String {
+        switch kind {
+        case .doubaoStreaming:
+            switch doubaoResourceId {
+            case "volc.seedasr.sauc.duration", "": return "豆包流式语音识别 2.0"
+            case "volc.bigasr.sauc.duration": return "豆包流式语音识别 1.0"
+            default: return doubaoResourceId
+            }
+        case .deepseekASR:
+            return "deepseek-asr"
+        case .bailianMultimodal:
+            return model.isEmpty ? "多模态音频 · 未填模型" : model
+        case .openAIWhisper:
+            return model.isEmpty ? "Whisper 兼容 · 未填模型" : model
+        }
+    }
+
+    public static func doubaoDefault(name: String = "豆包流式 2.0") -> ASRProfile {
+        ASRProfile(
+            name: name,
+            enabled: true,
+            vendor: .volcengine,
+            kind: .doubaoStreaming,
+            doubaoEndpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            doubaoResourceId: "volc.seedasr.sauc.duration",
+            doubaoAuthMode: .apiKey
+        )
+    }
+
+    public static func bailianDefault(name: String = "Qwen3-ASR-Flash") -> ASRProfile {
+        ASRProfile(
+            name: name,
+            enabled: true,
+            vendor: .bailian,
+            kind: .bailianMultimodal,
+            baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model: "qwen3-asr-flash",
+            timeoutSeconds: 15.0
+        )
+    }
+
+    public static func whisperDefault(name: String = "OpenAI Whisper") -> ASRProfile {
+        ASRProfile(
+            name: name,
+            enabled: true,
+            vendor: .openai,
+            kind: .openAIWhisper,
+            baseURL: "https://api.openai.com/v1",
+            model: "whisper-1",
+            timeoutSeconds: 20.0
+        )
+    }
+
+    public func toLegacyASRConfig() -> ASRConfig {
+        ASRConfig(
+            doubaoEndpoint: doubaoEndpoint,
+            doubaoResourceId: doubaoResourceId,
+            doubaoAuthMode: doubaoAuthMode,
+            doubaoApiKey: doubaoApiKey,
+            doubaoAppId: doubaoAppId,
+            doubaoAccessToken: doubaoAccessToken
+        )
+    }
+}
+
+public struct LLMProfile: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var enabled: Bool
+    public var preset: LLMPreset
+    public var baseURL: String
+    public var apiKey: String
+    public var model: String
+    public var thinkingMode: LLMThinkingMode
+    public var timeoutSeconds: Double
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        enabled: Bool = true,
+        preset: LLMPreset,
+        baseURL: String,
+        apiKey: String = "",
+        model: String,
+        thinkingMode: LLMThinkingMode,
+        timeoutSeconds: Double = 6.0
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.preset = preset
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.thinkingMode = thinkingMode
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    public var hasValidCredentials: Bool {
+        !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var summarySubtitle: String {
+        model.isEmpty ? "未填模型" : model
+    }
+
+    public static func bailianDefault(name: String = "百炼 Qwen3.8-Flash") -> LLMProfile {
+        LLMProfile(
+            name: name,
+            enabled: true,
+            preset: .bailian,
+            baseURL: LLMPreset.bailian.defaultBaseURL,
+            model: LLMPreset.bailian.defaultModel,
+            thinkingMode: .reasoningEffortNone,
+            timeoutSeconds: 6.0
+        )
+    }
+
+    public static func volcArkDefault(name: String = "方舟 DeepSeek-V4.1-Flash") -> LLMProfile {
+        LLMProfile(
+            name: name,
+            enabled: true,
+            preset: .volcArk,
+            baseURL: LLMPreset.volcArk.defaultBaseURL,
+            model: LLMPreset.volcArk.defaultModel,
+            thinkingMode: .reasoningEffortNone,
+            timeoutSeconds: 6.0
+        )
+    }
+
+    public static func customDefault(name: String = "自定义模型") -> LLMProfile {
+        LLMProfile(
+            name: name,
+            enabled: true,
+            preset: .custom,
+            baseURL: "",
+            model: "",
+            thinkingMode: .none,
+            timeoutSeconds: 6.0
+        )
+    }
+}
+
+public struct LLMPipelineConfig: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var systemPrompt: String
+    public var profiles: [LLMProfile]
+
+    public init(
+        enabled: Bool = true,
+        systemPrompt: String = LLMConfig.defaultSystemPrompt,
+        profiles: [LLMProfile] = [.bailianDefault()]
+    ) {
+        self.enabled = enabled
+        self.systemPrompt = systemPrompt
+        self.profiles = profiles
+    }
+}
+
+public struct AppConfig: Codable, Equatable, Sendable {
+    public var version: Int
+    public var hasCompletedOnboarding: Bool
+    public var trigger: TriggerConfig
+    public var behavior: BehaviorConfig
+    public var asrProfiles: [ASRProfile]
+    public var llmPipeline: LLMPipelineConfig
+    public var dictionary: DictionaryConfig
+
+    public init(
+        version: Int = 2,
+        hasCompletedOnboarding: Bool = false,
+        trigger: TriggerConfig = TriggerConfig(),
+        behavior: BehaviorConfig = BehaviorConfig(),
+        asrProfiles: [ASRProfile] = [.doubaoDefault()],
+        llmPipeline: LLMPipelineConfig = LLMPipelineConfig(),
+        dictionary: DictionaryConfig = DictionaryConfig()
+    ) {
+        self.version = version
+        self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.trigger = trigger
+        self.behavior = behavior
+        self.asrProfiles = asrProfiles
+        self.llmPipeline = llmPipeline
+        self.dictionary = dictionary
+    }
+
+    public var hasAnyValidASRProfile: Bool {
+        asrProfiles.contains { $0.enabled && $0.hasValidCredentials }
+    }
+
+    public var primaryASRProfile: ASRProfile? {
+        asrProfiles.first { $0.enabled && $0.hasValidCredentials }
+    }
+
+    public var primaryLLMProfile: LLMProfile? {
+        guard llmPipeline.enabled else { return nil }
+        return llmPipeline.profiles.first { $0.enabled && $0.hasValidCredentials }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case hasCompletedOnboarding
+        case trigger
+        case behavior
+        case asrProfiles
+        case llmPipeline
+        case dictionary
+        // Legacy v1 keys for automatic migration
+        case asr
+        case llm
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.trigger = try container.decodeIfPresent(TriggerConfig.self, forKey: .trigger) ?? TriggerConfig()
+        self.behavior = try container.decodeIfPresent(BehaviorConfig.self, forKey: .behavior) ?? BehaviorConfig()
+        self.dictionary = try container.decodeIfPresent(DictionaryConfig.self, forKey: .dictionary) ?? DictionaryConfig()
+
+        if let profiles = try container.decodeIfPresent([ASRProfile].self, forKey: .asrProfiles) {
+            self.asrProfiles = profiles
+        } else if let legacyASR = try container.decodeIfPresent(ASRConfig.self, forKey: .asr) {
+            self.asrProfiles = [
+                ASRProfile(
+                    name: "豆包流式 2.0",
+                    enabled: true,
+                    kind: .doubaoStreaming,
+                    doubaoEndpoint: legacyASR.doubaoEndpoint,
+                    doubaoResourceId: legacyASR.doubaoResourceId,
+                    doubaoAuthMode: legacyASR.doubaoAuthMode,
+                    doubaoApiKey: legacyASR.doubaoApiKey,
+                    doubaoAppId: legacyASR.doubaoAppId,
+                    doubaoAccessToken: legacyASR.doubaoAccessToken
+                )
+            ]
+        } else {
+            self.asrProfiles = [.doubaoDefault()]
+        }
+
+        if let pipeline = try container.decodeIfPresent(LLMPipelineConfig.self, forKey: .llmPipeline) {
+            self.llmPipeline = pipeline
+        } else if let legacyLLM = try container.decodeIfPresent(LLMConfig.self, forKey: .llm) {
+            let migratedName: String
+            switch legacyLLM.preset {
+            case .bailian: migratedName = "百炼 \(legacyLLM.model)"
+            case .volcArk: migratedName = "方舟 \(legacyLLM.model)"
+            case .custom: migratedName = legacyLLM.model.isEmpty ? "自定义模型" : legacyLLM.model
+            default: migratedName = legacyLLM.model.isEmpty ? legacyLLM.preset.shortBadge : "\(legacyLLM.preset.shortBadge) \(legacyLLM.model)"
+            }
+            self.llmPipeline = LLMPipelineConfig(
+                enabled: legacyLLM.enabled,
+                systemPrompt: legacyLLM.systemPrompt,
+                profiles: [
+                    LLMProfile(
+                        name: migratedName,
+                        enabled: true,
+                        preset: legacyLLM.preset,
+                        baseURL: legacyLLM.baseURL,
+                        apiKey: legacyLLM.apiKey,
+                        model: legacyLLM.model,
+                        thinkingMode: legacyLLM.thinkingMode,
+                        timeoutSeconds: legacyLLM.timeoutSeconds
+                    )
+                ]
+            )
+        } else {
+            self.llmPipeline = LLMPipelineConfig()
+        }
+
+        self.version = max(2, decodedVersion)
+        let decodedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)
+        self.hasCompletedOnboarding = decodedOnboarding ?? self.asrProfiles.contains { $0.enabled && $0.hasValidCredentials }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(2, forKey: .version)
+        try container.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
+        try container.encode(trigger, forKey: .trigger)
+        try container.encode(behavior, forKey: .behavior)
+        try container.encode(asrProfiles, forKey: .asrProfiles)
+        try container.encode(llmPipeline, forKey: .llmPipeline)
+        try container.encode(dictionary, forKey: .dictionary)
+    }
+}

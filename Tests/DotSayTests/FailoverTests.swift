@@ -1,0 +1,206 @@
+import Foundation
+import Testing
+@testable import DotSayCore
+
+@Suite("FailoverAndWAV")
+struct FailoverTests {
+    @Test func wavEncoderWritesValidHeader() {
+        let pcm = Data(repeating: 0x01, count: 3200)
+        let wav = WAVEncoder.encodePCM16kMono(pcm)
+        #expect(wav.count == 44 + 3200)
+        #expect(String(data: wav.subdata(in: 0..<4), encoding: .ascii) == "RIFF")
+        #expect(String(data: wav.subdata(in: 8..<12), encoding: .ascii) == "WAVE")
+        #expect(String(data: wav.subdata(in: 12..<16), encoding: .ascii) == "fmt ")
+        #expect(String(data: wav.subdata(in: 36..<40), encoding: .ascii) == "data")
+    }
+
+    @Test func asrFailoverSwitchesToBackup() async throws {
+        var p1 = ASRProfile.doubaoDefault(name: "主力豆包")
+        p1.doubaoApiKey = "dummy-1"
+        var p2 = ASRProfile.bailianDefault(name: "备用百炼")
+        p2.apiKey = "dummy-2"
+
+        var switchedTo: [String] = []
+        let result = try await ASRFailoverExecutor.execute(
+            profiles: [p1, p2],
+            fullPCM: Data([1, 2, 3, 4]),
+            remainingPCM: Data(),
+            primaryStreamingSession: nil,
+            onSwitchingProvider: { name in
+                switchedTo.append(name)
+            },
+            bufferedRunner: { profile, _ in
+                if profile.id == p1.id {
+                    throw ASRError.timeout
+                }
+                return "备用识别成功"
+            }
+        )
+
+        #expect(result.text == "备用识别成功")
+        #expect(result.providerName == "备用百炼")
+        #expect(result.didFallback == true)
+        #expect(switchedTo == ["备用百炼"])
+    }
+
+    @Test func asrFailoverThrowsWhenAllFail() async {
+        var p1 = ASRProfile.doubaoDefault(name: "主力")
+        p1.doubaoApiKey = "dummy-1"
+        var p2 = ASRProfile.bailianDefault(name: "备用")
+        p2.apiKey = "dummy-2"
+
+        do {
+            _ = try await ASRFailoverExecutor.execute(
+                profiles: [p1, p2],
+                fullPCM: Data([1, 2]),
+                remainingPCM: Data(),
+                primaryStreamingSession: nil,
+                bufferedRunner: { _, _ in
+                    throw ASRError.connectionFailed("down")
+                }
+            )
+            Issue.record("Expected error when all ASR providers fail")
+        } catch {
+            #expect(error is ASRError)
+        }
+    }
+
+    @Test func llmFailoverSwitchesAndFallsBackToRawText() async {
+        var m1 = LLMProfile.bailianDefault(name: "主力百炼")
+        m1.apiKey = "dummy-1"
+        var m2 = LLMProfile.volcArkDefault(name: "备用方舟")
+        m2.apiKey = "dummy-2"
+        let pipeline = LLMPipelineConfig(enabled: true, systemPrompt: "p", profiles: [m1, m2])
+
+        let fallbackOK = await LLMCorrector.correctWithFailover(
+            text: "原始文本",
+            pipeline: pipeline,
+            runner: { _, profile, _ in
+                if profile.id == m1.id {
+                    throw LLMError.httpError(statusCode: 403, message: "quota")
+                }
+                return "润色后的文本"
+            }
+        )
+        #expect(fallbackOK.text == "润色后的文本")
+        #expect(fallbackOK.providerName == "备用方舟")
+        #expect(fallbackOK.didFallback == true)
+        #expect(fallbackOK.allFailed == false)
+
+        let allDown = await LLMCorrector.correctWithFailover(
+            text: "原始文本",
+            pipeline: pipeline,
+            runner: { _, _, _ in
+                throw LLMError.httpError(statusCode: 429, message: "rate")
+            }
+        )
+        #expect(allDown.text == "原始文本")
+        #expect(allDown.allFailed == true)
+    }
+
+    private func makeTonePCM(sampleCount: Int, amplitude: Int16 = 4000) -> Data {
+        var data = Data(capacity: sampleCount * 2)
+        for i in 0..<sampleCount {
+            let phase = 2.0 * Double.pi * 440.0 * Double(i) / 16_000.0
+            let sample = Int16(Double(amplitude) * sin(phase))
+            var le = sample.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    @Test func hasAudibleSpeechDistinguishesSilenceAndSpeech() {
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(Data()) == false)
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(Data(count: 1600)) == false)
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(Data(count: 6400)) == false)
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(makeTonePCM(sampleCount: 3200, amplitude: 2000)) == true)
+    }
+
+    @Test func emptyTranscriptOnAudibleSpeechFailsOverToBackup() async throws {
+        var p1 = ASRProfile.doubaoDefault(name: "主力豆包")
+        p1.doubaoApiKey = "dummy-1"
+        var p2 = ASRProfile.bailianDefault(name: "备用百炼")
+        p2.apiKey = "dummy-2"
+
+        let audiblePCM = makeTonePCM(sampleCount: 4800, amplitude: 3000)
+        let result = try await ASRFailoverExecutor.execute(
+            profiles: [p1, p2],
+            fullPCM: audiblePCM,
+            remainingPCM: Data(),
+            primaryStreamingSession: nil,
+            bufferedRunner: { profile, _ in
+                if profile.id == p1.id {
+                    return "   "
+                }
+                return "Antigravity"
+            }
+        )
+        #expect(result.text == "Antigravity")
+        #expect(result.providerName == "备用百炼")
+        #expect(result.didFallback == true)
+    }
+
+    @Test func emptyTranscriptOnSilenceDoesNotInvokeBackup() async throws {
+        var p1 = ASRProfile.doubaoDefault(name: "主力豆包")
+        p1.doubaoApiKey = "dummy-1"
+        var p2 = ASRProfile.bailianDefault(name: "备用百炼")
+        p2.apiKey = "dummy-2"
+
+        let silentPCM = Data(count: 6400)
+        let result = try await ASRFailoverExecutor.execute(
+            profiles: [p1, p2],
+            fullPCM: silentPCM,
+            remainingPCM: Data(),
+            primaryStreamingSession: nil,
+            bufferedRunner: { profile, _ in
+                if profile.id == p1.id {
+                    return ""
+                }
+                Issue.record("Backup ASR should not be called on silent PCM")
+                return "ShouldNotRun"
+            }
+        )
+        #expect(result.text == "")
+        #expect(result.didFallback == false)
+    }
+
+    private final class StubStreamingSession: StreamingASRSession {
+        func start(onPartialText: @escaping (String) -> Void) {}
+        func sendAudioChunk(_ pcmData: Data) {}
+        func finish(finalPCM: Data) async throws -> String { "" }
+        func cancel() {}
+    }
+
+    @Test func singleStreamingEmptyOnAudibleSpeechReplaysBufferedOnce() async throws {
+        var single = ASRProfile.doubaoDefault(name: "单主力豆包")
+        single.doubaoApiKey = "dummy-1"
+
+        // Audible speech -> replays buffered PCM once
+        let audibleResult = try await ASRFailoverExecutor.execute(
+            profiles: [single],
+            fullPCM: makeTonePCM(sampleCount: 4800, amplitude: 3000),
+            remainingPCM: Data(),
+            primaryStreamingSession: StubStreamingSession(),
+            streamFinisher: { _, _ in "" },
+            bufferedRunner: { _, _ in "Antigravity" }
+        )
+        #expect(audibleResult.text == "Antigravity")
+        #expect(audibleResult.providerName == "单主力豆包")
+        #expect(audibleResult.didFallback == false)
+
+        // Silence -> does NOT replay buffered PCM
+        let silentResult = try await ASRFailoverExecutor.execute(
+            profiles: [single],
+            fullPCM: Data(count: 6400),
+            remainingPCM: Data(),
+            primaryStreamingSession: StubStreamingSession(),
+            streamFinisher: { _, _ in "" },
+            bufferedRunner: { _, _ in
+                Issue.record("Should not replay buffered PCM on silent audio")
+                return "ShouldNotRun"
+            }
+        )
+        #expect(silentResult.text == "")
+        #expect(silentResult.didFallback == false)
+    }
+}

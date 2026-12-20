@@ -1,0 +1,416 @@
+import Foundation
+import AppKit
+import ApplicationServices
+import os
+
+public enum PostPasteEditDiff {
+    public static func extractReplacement(original: String, edited: String) -> (source: String, target: String)? {
+        guard original != edited, !edited.isEmpty else { return nil }
+
+        let origChars = Array(original)
+        let editChars = Array(edited)
+
+        var prefixLen = 0
+        let maxPrefix = min(origChars.count, editChars.count)
+        while prefixLen < maxPrefix && origChars[prefixLen] == editChars[prefixLen] {
+            prefixLen += 1
+        }
+
+        var suffixLen = 0
+        let maxSuffix = min(origChars.count - prefixLen, editChars.count - prefixLen)
+        while suffixLen < maxSuffix
+            && origChars[origChars.count - 1 - suffixLen] == editChars[editChars.count - 1 - suffixLen] {
+            suffixLen += 1
+        }
+
+        var origStart = prefixLen
+        var origEnd = origChars.count - suffixLen
+        var editStart = prefixLen
+        var editEnd = editChars.count - suffixLen
+
+        // Expand left across contiguous ASCII word characters so partial edits capture the whole word
+        while origStart > 0 && editStart > 0
+            && isASCIIWordChar(origChars[origStart - 1])
+            && isASCIIWordChar(editChars[editStart - 1]) {
+            origStart -= 1
+            editStart -= 1
+        }
+
+        // Expand right across contiguous ASCII word characters
+        while origEnd < origChars.count && editEnd < editChars.count
+            && isASCIIWordChar(origChars[origEnd])
+            && isASCIIWordChar(editChars[editEnd]) {
+            origEnd += 1
+            editEnd += 1
+        }
+
+        let source = String(origChars[origStart..<origEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = String(editChars[editStart..<editEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !source.isEmpty, !target.isEmpty, source != target else { return nil }
+        guard source.count >= 2, source.count <= 24, target.count <= 24 else { return nil }
+        guard !source.contains(where: { $0.isNewline }), !target.contains(where: { $0.isNewline }) else { return nil }
+        guard !isPurePunctuationOrWhitespace(source) else { return nil }
+
+        if original.count > 12 && source.count > Int(Double(original.count) * 0.6) {
+            return nil
+        }
+
+        return (source, target)
+    }
+
+    /// Returns true when the correction looks like a genuine homophone/phonetic/brand-term fix
+    /// worth remembering immediately; unrelated edits (e.g. slips like 键盘→胶囊) require repeat confirmation.
+    public static func shouldLearnImmediately(source: String, target: String) -> Bool {
+        let srcHasASCII = containsASCIIAlnum(source)
+        let dstHasASCII = containsASCIIAlnum(target)
+
+        if dstHasASCII && !srcHasASCII && source.count <= 8 {
+            return true
+        }
+
+        if srcHasASCII && dstHasASCII {
+            let s = source.lowercased()
+            let t = target.lowercased()
+            return s == t || s.first == t.first || normalizedSimilarity(s, t) >= 0.40
+        }
+
+        if isPureCJK(source) && isPureCJK(target) {
+            guard source.count == target.count else { return false }
+            let pyS = toToneStrippedPinyin(source)
+            let pyT = toToneStrippedPinyin(target)
+            guard !pyS.isEmpty, !pyT.isEmpty else { return false }
+            return normalizedSimilarity(pyS, pyT) >= 0.78
+        }
+
+        return false
+    }
+
+    private static func containsASCIIAlnum(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+        }
+    }
+
+    private static func isPureCJK(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF)
+        }
+    }
+
+    private static func toToneStrippedPinyin(_ value: String) -> String {
+        let mutable = NSMutableString(string: value)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        let lower = (mutable as String).lowercased()
+        return lower.filter { $0 >= "a" && $0 <= "z" }
+    }
+
+    private static func normalizedSimilarity(_ a: String, _ b: String) -> Double {
+        let aChars = Array(a)
+        let bChars = Array(b)
+        let maxLen = max(aChars.count, bChars.count)
+        guard maxLen > 0 else { return 0.0 }
+        let dist = levenshteinDistance(aChars, bChars)
+        return 1.0 - Double(dist) / Double(maxLen)
+    }
+
+    private static func levenshteinDistance(_ a: [Character], _ b: [Character]) -> Int {
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        var curr = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            curr[0] = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[b.count]
+    }
+
+    private static func isASCIIWordChar(_ ch: Character) -> Bool {
+        guard ch.unicodeScalars.count == 1, let v = ch.unicodeScalars.first?.value else { return false }
+        return (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || (v >= 48 && v <= 57) || v == 95 || v == 45
+    }
+
+    private static func isPurePunctuationOrWhitespace(_ value: String) -> Bool {
+        value.unicodeScalars.allSatisfy {
+            CharacterSet.punctuationCharacters.contains($0)
+                || CharacterSet.whitespacesAndNewlines.contains($0)
+                || CharacterSet.symbols.contains($0)
+        }
+    }
+}
+
+@MainActor
+public final class PostPasteEditLearner {
+    private static let logger = Logger(subsystem: "com.dotsay.app", category: "EditLearner")
+
+    private var startTask: Task<Void, Never>?
+    private var returnCheckTask: Task<Void, Never>?
+    private var pollTimer: Timer?
+    private var observationStartedAt: Date?
+    private var targetPID: pid_t = 0
+    private var targetElement: AXUIElement?
+    private var pastedText: String = ""
+    private var prefixAnchor: String = ""
+    private var suffixAnchor: String = ""
+    private var lastObservedRegion: String = ""
+    private var lastNonEmptyEditedRegion: String = ""
+    private var lastChangeAt: Date?
+    private var onLearned: ((String, String) -> Void)?
+    // Intentionally preserved across cancel() so unrelated edits require 2 identical occurrences across dictations
+    private var pendingCandidates: [String: Int] = [:]
+
+    public init() {}
+
+    deinit {
+        startTask?.cancel()
+        returnCheckTask?.cancel()
+        pollTimer?.invalidate()
+    }
+
+    public func cancel() {
+        startTask?.cancel()
+        startTask = nil
+        returnCheckTask?.cancel()
+        returnCheckTask = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+        targetElement = nil
+        onLearned = nil
+        observationStartedAt = nil
+        lastChangeAt = nil
+        lastObservedRegion = ""
+        lastNonEmptyEditedRegion = ""
+        pastedText = ""
+        prefixAnchor = ""
+        suffixAnchor = ""
+    }
+
+    /// Performs one final AX read and finalizes any pending edit before the next dictation starts.
+    public func flushAndCancel() {
+        guard observationStartedAt != nil else {
+            cancel()
+            return
+        }
+        if let element = targetElement,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
+           let currentValue = AXTextReader.readText(of: element),
+           let editedRegion = extractRegion(from: currentValue) {
+            let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                lastNonEmptyEditedRegion = editedRegion
+            }
+        }
+        finalizeFromLastNonEmpty()
+    }
+
+    public func beginObservation(pastedText: String, onLearned: @escaping (String, String) -> Void) {
+        cancel()
+        guard PermissionManager.accessibilityGranted else { return }
+        let trimmedPaste = pastedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedPaste.count >= 2, trimmedPaste.count <= 200 else { return }
+
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: pid)
+
+        startTask = Task { @MainActor [weak self] in
+            let retryDelaysNs: [UInt64] = [250_000_000, 350_000_000, 450_000_000]
+            for (attempt, delayNs) in retryDelaysNs.enumerated() {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard let self = self, !Task.isCancelled else { return }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                    Self.logger.debug("Aborted: frontmost app changed (pid=\(pid, privacy: .public))")
+                    return
+                }
+                AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: pid)
+
+                guard let rawFocused = AXTextReader.focusedElement(for: pid) else {
+                    if attempt == retryDelaysNs.count - 1 {
+                        Self.logger.debug("Unavailable focused AX element (pid=\(pid, privacy: .public))")
+                    }
+                    continue
+                }
+
+                let resolved = AXTextReader.resolveEditableContainer(from: rawFocused)
+                let rawRole = AXTextReader.roleName(of: rawFocused)
+                let resolvedRole = AXTextReader.roleName(of: resolved)
+
+                var chosenElement: AXUIElement = resolved
+                var chosenText: String? = AXTextReader.readText(of: resolved)
+                var matchRange = chosenText.flatMap { text in
+                    text.range(of: pastedText, options: [.backwards])
+                        ?? text.range(of: trimmedPaste, options: [.backwards])
+                }
+
+                if matchRange == nil && resolved !== rawFocused {
+                    let rawText = AXTextReader.readText(of: rawFocused)
+                    if let rawMatch = rawText.flatMap({ text in
+                        text.range(of: pastedText, options: [.backwards])
+                            ?? text.range(of: trimmedPaste, options: [.backwards])
+                    }) {
+                        chosenElement = rawFocused
+                        chosenText = rawText
+                        matchRange = rawMatch
+                    }
+                }
+
+                guard let initialValue = chosenText, let range = matchRange else {
+                    if attempt == retryDelaysNs.count - 1 {
+                        let len = chosenText?.count ?? -1
+                        Self.logger.debug("No match (pid=\(pid, privacy: .public) rawRole=\(rawRole, privacy: .public) resRole=\(resolvedRole, privacy: .public) readLen=\(len, privacy: .public) pasteLen=\(trimmedPaste.count, privacy: .public))")
+                    }
+                    continue
+                }
+
+                let matchedText = String(initialValue[range])
+                let prefixSlice = initialValue[..<range.lowerBound]
+                let suffixSlice = initialValue[range.upperBound...]
+
+                self.targetPID = pid
+                self.targetElement = chosenElement
+                self.pastedText = matchedText
+                self.prefixAnchor = String(prefixSlice.suffix(16))
+                self.suffixAnchor = String(suffixSlice.prefix(16))
+                self.lastObservedRegion = matchedText
+                self.lastNonEmptyEditedRegion = matchedText
+                self.lastChangeAt = nil
+                self.observationStartedAt = Date()
+                self.onLearned = onLearned
+
+                Self.logger.debug("Observing (pid=\(pid, privacy: .public) rawRole=\(rawRole, privacy: .public) resRole=\(resolvedRole, privacy: .public) len=\(matchedText.count, privacy: .public))")
+                self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.poll()
+                    }
+                }
+                return
+            }
+        }
+    }
+
+    /// Captures the edited text immediately before Return sends/clears a chat input box.
+    public func handleReturnKeyPressed() {
+        guard observationStartedAt != nil, let element = targetElement else { return }
+
+        if let currentValue = AXTextReader.readText(of: element),
+           let editedRegion = extractRegion(from: currentValue) {
+            let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                lastNonEmptyEditedRegion = editedRegion
+            }
+        }
+
+        returnCheckTask?.cancel()
+        returnCheckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard let self = self, !Task.isCancelled, self.observationStartedAt != nil else { return }
+
+            let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == self.targetPID
+            let currentText = self.targetElement.flatMap { AXTextReader.readText(of: $0) }
+            let trimmedNow = currentText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            if !sameApp || trimmedNow.isEmpty {
+                self.finalizeFromLastNonEmpty()
+            }
+        }
+    }
+
+    private func poll() {
+        guard let startedAt = observationStartedAt,
+              Date().timeIntervalSince(startedAt) <= 15.0 else {
+            finalizeFromLastNonEmpty()
+            return
+        }
+
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
+              let element = targetElement,
+              let currentValue = AXTextReader.readText(of: element) else {
+            finalizeFromLastNonEmpty()
+            return
+        }
+
+        let trimmedFull = currentValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedFull.isEmpty {
+            finalizeFromLastNonEmpty()
+            return
+        }
+
+        guard let editedRegion = extractRegion(from: currentValue) else {
+            finalizeFromLastNonEmpty()
+            return
+        }
+
+        let trimmedRegion = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedRegion.isEmpty {
+            lastNonEmptyEditedRegion = editedRegion
+        }
+
+        if editedRegion != lastObservedRegion {
+            lastObservedRegion = editedRegion
+            lastChangeAt = Date()
+            return
+        }
+
+        if editedRegion != pastedText,
+           !trimmedRegion.isEmpty,
+           let changedAt = lastChangeAt,
+           Date().timeIntervalSince(changedAt) >= 1.0 {
+            finalizeFromLastNonEmpty()
+        }
+    }
+
+    private func finalizeFromLastNonEmpty() {
+        let original = pastedText
+        let edited = lastNonEmptyEditedRegion
+        let callback = onLearned
+        cancel()
+
+        guard !original.isEmpty, !edited.isEmpty, edited != original else { return }
+        if let learned = PostPasteEditDiff.extractReplacement(original: original, edited: edited) {
+            if PostPasteEditDiff.shouldLearnImmediately(source: learned.source, target: learned.target) {
+                Self.logger.notice("Learned replacement (srcLen=\(learned.source.count, privacy: .public) dstLen=\(learned.target.count, privacy: .public))")
+                callback?(learned.source, learned.target)
+            } else {
+                let key = "\(learned.source.lowercased())\u{1F}\(learned.target)"
+                let nextCount = (pendingCandidates[key] ?? 0) + 1
+                if nextCount >= 2 {
+                    pendingCandidates.removeValue(forKey: key)
+                    Self.logger.notice("Learned repeated replacement (srcLen=\(learned.source.count, privacy: .public) dstLen=\(learned.target.count, privacy: .public))")
+                    callback?(learned.source, learned.target)
+                } else {
+                    pendingCandidates[key] = nextCount
+                    Self.logger.debug("Deferred non-similar edit (count=1)")
+                }
+            }
+        } else {
+            Self.logger.debug("Edit ignored by diff filter (origLen=\(original.count, privacy: .public) editLen=\(edited.count, privacy: .public))")
+        }
+    }
+
+    private func extractRegion(from value: String) -> String? {
+        var startIdx = value.startIndex
+        if !prefixAnchor.isEmpty {
+            guard let preRange = value.range(of: prefixAnchor) else { return nil }
+            startIdx = preRange.upperBound
+        }
+
+        var endIdx = value.endIndex
+        if !suffixAnchor.isEmpty {
+            let searchArea = value[startIdx...]
+            guard let sufRange = searchArea.range(of: suffixAnchor, options: [.backwards]) else { return nil }
+            endIdx = sufRange.lowerBound
+        }
+
+        guard startIdx <= endIdx else { return nil }
+        return String(value[startIdx..<endIdx])
+    }
+}

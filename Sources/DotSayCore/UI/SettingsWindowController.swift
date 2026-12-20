@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+import Combine
+
+public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
+    case models
+    case history
+    case dictionary
+    case triggers
+    case general
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .models: return "模型"
+        case .history: return "历史"
+        case .dictionary: return "词典"
+        case .triggers: return "触发"
+        case .general: return "通用"
+        }
+    }
+
+    public var sfSymbol: String {
+        switch self {
+        case .models: return "square.stack.3d.up"
+        case .history: return "clock.arrow.circlepath"
+        case .dictionary: return "book.closed"
+        case .triggers: return "keyboard"
+        case .general: return "gearshape"
+        }
+    }
+}
+
+@MainActor
+public final class SettingsTabRouter: ObservableObject {
+    @Published public var selectedTab: SettingsTab = .models
+
+    public init() {}
+}
+
+@MainActor
+public final class SettingsWindowController {
+    private var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
+    private let store: ConfigStore
+    private let historyStore: HistoryStore
+    private let tabRouter = SettingsTabRouter()
+    private let onCapturingShortcutChanged: (Bool) -> Void
+    private let onStartCapturingMouseButton: (@escaping (MouseTriggerButton) -> Void) -> Void
+    private let onStopCapturingMouseButton: () -> Void
+    private let onRestartInputMonitor: () -> Void
+    private let onOpenOnboarding: () -> Void
+    private let inputMonitorMode: () -> GlobalInputMonitor.TapMode
+
+    public init(
+        store: ConfigStore,
+        historyStore: HistoryStore,
+        onCapturingShortcutChanged: @escaping (Bool) -> Void,
+        onStartCapturingMouseButton: @escaping (@escaping (MouseTriggerButton) -> Void) -> Void = { _ in },
+        onStopCapturingMouseButton: @escaping () -> Void = {},
+        onRestartInputMonitor: @escaping () -> Void,
+        onOpenOnboarding: @escaping () -> Void = {},
+        inputMonitorMode: @escaping () -> GlobalInputMonitor.TapMode
+    ) {
+        self.store = store
+        self.historyStore = historyStore
+        self.onCapturingShortcutChanged = onCapturingShortcutChanged
+        self.onStartCapturingMouseButton = onStartCapturingMouseButton
+        self.onStopCapturingMouseButton = onStopCapturingMouseButton
+        self.onRestartInputMonitor = onRestartInputMonitor
+        self.onOpenOnboarding = onOpenOnboarding
+        self.inputMonitorMode = inputMonitorMode
+    }
+
+    deinit {
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    public func show(tab: SettingsTab? = nil) {
+        if let tab = tab {
+            tabRouter.selectedTab = tab
+        }
+
+        if let window = window {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let rootView = SettingsView(
+            store: store,
+            historyStore: historyStore,
+            tabRouter: tabRouter,
+            onCapturingShortcutChanged: onCapturingShortcutChanged,
+            onStartCapturingMouseButton: onStartCapturingMouseButton,
+            onStopCapturingMouseButton: onStopCapturingMouseButton,
+            onRestartInputMonitor: onRestartInputMonitor,
+            onOpenOnboarding: onOpenOnboarding,
+            inputMonitorMode: inputMonitorMode
+        )
+        let hosting = NSHostingController(rootView: rootView)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "DotSay 设置"
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 660, height: 560))
+        window.isReleasedWhenClosed = false
+        window.center()
+
+        removeCloseObserver()
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onCapturingShortcutChanged(false)
+                self?.onStopCapturingMouseButton()
+            }
+        }
+
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func removeCloseObserver() {
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
+        }
+    }
+}

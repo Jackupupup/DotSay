@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+APP_NAME="DotSay"
+BUNDLE_ID="${BUNDLE_ID:-com.dotsay.app}"
+BUILD_DIR="$PROJECT_DIR/build"
+APP_DIR="$BUILD_DIR/$APP_NAME.app"
+CONTENTS_DIR="$APP_DIR/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
+
+BUILD_ARCH="${BUILD_ARCH:-universal}"
+if [[ "${1:-}" == "--native" ]]; then
+    BUILD_ARCH="native"
+fi
+
+if [[ "$BUILD_ARCH" == "native" ]]; then
+    ARCH_FLAGS=()
+    ARCH_LABEL="native"
+else
+    ARCH_FLAGS=(--arch arm64 --arch x86_64)
+    ARCH_LABEL="universal: arm64 + x86_64"
+fi
+
+echo "[1/4] Building $APP_NAME (release, $ARCH_LABEL)..."
+cd "$PROJECT_DIR"
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+
+BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
+BIN_PATH="$BIN_DIR/$APP_NAME"
+if [[ ! -f "$BIN_PATH" ]]; then
+    echo "Error: compiled binary not found at $BIN_PATH" >&2
+    exit 1
+fi
+
+echo "[2/4] Assembling $APP_NAME.app bundle..."
+rm -rf "$APP_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+
+cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
+chmod +x "$MACOS_DIR/$APP_NAME"
+
+if [[ -f "$PROJECT_DIR/Resources/AppIcon.icns" ]]; then
+    cp "$PROJECT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
+sed "s|\$(BUNDLE_ID)|$BUNDLE_ID|g" "$PROJECT_DIR/Resources/Info.plist" > "$CONTENTS_DIR/Info.plist"
+printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
+
+plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
+
+echo "[3/4] Code signing bundle (Bundle ID: $BUNDLE_ID)..."
+CERT_HASH=""
+if command -v security >/dev/null 2>&1; then
+    CERT_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
+        | awk '/Apple Development:/ {print $2; exit}' || true)"
+fi
+
+if [[ -n "$CERT_HASH" && "$CERT_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    echo "  -> Using local Apple Development certificate (TCC permissions persist across rebuilds)."
+    codesign --force --sign "$CERT_HASH" --identifier "$BUNDLE_ID" "$APP_DIR"
+else
+    echo "  -> No Apple Development certificate found; falling back to ad-hoc signature (-)."
+    codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_DIR"
+fi
+
+echo "[4/4] Verifying bundle signature & architectures..."
+lipo -info "$MACOS_DIR/$APP_NAME"
+codesign --verify --verbose=2 "$APP_DIR"
+
+echo "Done: $APP_DIR"
