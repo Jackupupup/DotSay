@@ -5,7 +5,13 @@ import Combine
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let configStore = ConfigStore()
     private let updateChecker = UpdateChecker.shared
+    private let appUpdater = AppUpdater.shared
     private lazy var coordinator = DictationCoordinator(configStore: configStore)
+    private lazy var updateWindowController = UpdateWindowController(
+        updateChecker: updateChecker,
+        appUpdater: appUpdater
+    )
+    private var permissionRecoveryController: PermissionRecoveryWindowController?
     private lazy var onboardingController: OnboardingWindowController = OnboardingWindowController(
         store: configStore,
         onRestartInputMonitor: { [weak self] in
@@ -19,6 +25,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         store: configStore,
         historyStore: coordinator.historyStore,
         updateChecker: updateChecker,
+        appUpdater: appUpdater,
         onCapturingShortcutChanged: { [weak self] capturing in
             self?.coordinator.setCapturingShortcut(capturing)
         },
@@ -33,6 +40,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         },
         onOpenOnboarding: { [weak self] in
             self?.onboardingController.show()
+        },
+        onOpenUpdateWindow: { [weak self] in
+            self?.updateWindowController.showAndCheck()
+        },
+        onStartInAppUpdate: { [weak self] release in
+            self?.updateWindowController.showAndStartUpdate(for: release)
         },
         inputMonitorMode: { [weak self] in
             self?.coordinator.inputMonitor.tapMode ?? .stopped
@@ -56,6 +69,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
         if !configStore.config.hasCompletedOnboarding || !configStore.config.hasAnyValidASRProfile {
             onboardingController.show()
+        }
+
+        if let postUpdate = AppUpdater.consumePendingPostUpdateIfNeeded(currentVersion: AppMetadata.shortVersion),
+           configStore.config.hasCompletedOnboarding {
+            let allPermissionsGranted = PermissionManager.microphoneGranted
+                && PermissionManager.inputMonitoringGranted
+                && PermissionManager.accessibilityGranted
+            if allPermissionsGranted {
+                coordinator.hudController.showToast(
+                    "DotSay 已更新至 \(AppMetadata.formattedVersion)",
+                    isWarning: false,
+                    duration: 2.2
+                )
+            } else {
+                let controller = PermissionRecoveryWindowController(
+                    updatedVersion: postUpdate.toVersion,
+                    onRestartInputMonitor: { [weak self] in
+                        self?.coordinator.restartInputMonitor()
+                    }
+                )
+                permissionRecoveryController = controller
+                controller.show()
+            }
         }
 
         updateChecker.scheduleAutomaticCheckIfNeeded(
@@ -219,10 +255,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.addItem(settingsItem)
 
         let updateTitle: String
-        if let release = updateChecker.availableRelease {
-            updateTitle = "发现新版本 v\(release.version)…"
-        } else {
-            updateTitle = "检查更新…"
+        switch appUpdater.installState {
+        case .readyToInstall(let prepared):
+            updateTitle = "安装 v\(prepared.release.version) 并重启…"
+        case .downloading(let release, let progress, _, _):
+            if let progress {
+                updateTitle = "正在下载 v\(release.version) (\(Int((progress * 100).rounded()))%)…"
+            } else {
+                updateTitle = "正在下载 v\(release.version)…"
+            }
+        case .verifying:
+            updateTitle = "正在准备更新…"
+        case .installing:
+            updateTitle = "正在安装更新…"
+        case .idle, .failed:
+            if let release = updateChecker.availableRelease {
+                updateTitle = "发现新版本 v\(release.version)…"
+            } else {
+                updateTitle = "检查更新…"
+            }
         }
         let updateItem = makeMenuItem(title: updateTitle, action: #selector(checkForUpdatesFromMenu))
         updateItem.target = self
@@ -274,8 +325,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     @objc private func checkForUpdatesFromMenu() {
-        settingsController.show(tab: .about)
-        updateChecker.checkForUpdates(userInitiated: true)
+        updateWindowController.showAndCheck()
     }
 
     @objc private func toggleLaunchAtLogin() {

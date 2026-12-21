@@ -1,6 +1,11 @@
 import AppKit
 import Foundation
 
+public enum UpdateAssetFormat: String, Equatable, Sendable {
+    case dmg
+    case zip
+}
+
 public struct AppReleaseInfo: Equatable, Sendable {
     public let version: String
     public let tagName: String
@@ -10,6 +15,7 @@ public struct AppReleaseInfo: Equatable, Sendable {
     public let downloadURL: URL?
     public let assetName: String?
     public let assetSizeBytes: Int64?
+    public let assetSHA256: String?
     public let publishedAt: Date?
 
     public init(
@@ -21,6 +27,7 @@ public struct AppReleaseInfo: Equatable, Sendable {
         downloadURL: URL?,
         assetName: String?,
         assetSizeBytes: Int64?,
+        assetSHA256: String? = nil,
         publishedAt: Date?
     ) {
         self.version = version
@@ -31,7 +38,19 @@ public struct AppReleaseInfo: Equatable, Sendable {
         self.downloadURL = downloadURL
         self.assetName = assetName
         self.assetSizeBytes = assetSizeBytes
+        self.assetSHA256 = assetSHA256
         self.publishedAt = publishedAt
+    }
+
+    public var assetFormat: UpdateAssetFormat? {
+        guard let name = assetName?.lowercased() else { return nil }
+        if name.hasSuffix(".dmg") {
+            return .dmg
+        }
+        if name.hasSuffix(".zip") {
+            return .zip
+        }
+        return nil
     }
 
     public var formattedAssetSize: String? {
@@ -86,11 +105,13 @@ private struct GitHubReleasePayload: Decodable {
     struct Asset: Decodable {
         let name: String
         let size: Int64?
+        let digest: String?
         let browserDownloadURL: String?
 
         private enum CodingKeys: String, CodingKey {
             case name
             case size
+            case digest
             case browserDownloadURL = "browser_download_url"
         }
     }
@@ -384,20 +405,40 @@ public final class UpdateChecker: ObservableObject {
             downloadURL: validatedDownloadURL,
             assetName: validatedDownloadURL != nil ? selectedAsset?.name : nil,
             assetSizeBytes: validatedDownloadURL != nil ? selectedAsset?.size : nil,
+            assetSHA256: validatedDownloadURL != nil ? parseSHA256Digest(selectedAsset?.digest) : nil,
             publishedAt: publishedAt
         )
         return .updateAvailable(info)
     }
 
+    nonisolated public static func parseSHA256Digest(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("sha256:") else { return nil }
+        let hex = String(trimmed.dropFirst("sha256:".count)).lowercased()
+        guard hex.count == 64, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            return nil
+        }
+        return hex
+    }
+
     nonisolated private static func selectPreferredAsset(from assets: [GitHubReleasePayload.Asset]) -> GitHubReleasePayload.Asset? {
         let dmgAssets = assets.filter { $0.name.lowercased().hasSuffix(".dmg") }
-        if let universal = dmgAssets.first(where: { $0.name.lowercased().contains("universal") }) {
+        if let preferredDMG = selectPreferredArchive(from: dmgAssets) {
+            return preferredDMG
+        }
+        let zipAssets = assets.filter { $0.name.lowercased().hasSuffix(".zip") }
+        return selectPreferredArchive(from: zipAssets)
+    }
+
+    nonisolated private static func selectPreferredArchive(from assets: [GitHubReleasePayload.Asset]) -> GitHubReleasePayload.Asset? {
+        if let universal = assets.first(where: { $0.name.lowercased().contains("universal") }) {
             return universal
         }
-        if let macOS = dmgAssets.first(where: { $0.name.lowercased().contains("macos") }) {
+        if let macOS = assets.first(where: { $0.name.lowercased().contains("macos") }) {
             return macOS
         }
-        return dmgAssets.first
+        return assets.first
     }
 
     nonisolated public static func cleanReleaseNotes(_ rawBody: String) -> String {

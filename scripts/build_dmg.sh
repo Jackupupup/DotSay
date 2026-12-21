@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Optional environment variables:
+#   APP_VERSION            DMG filename version (default: 0.1.3)
+#   BUNDLE_ID              Override bundle identifier (default: com.dotsay.app)
+#   DEVELOPER_ID_IDENTITY  Developer ID Application signing identity (alias: SIGN_IDENTITY)
+#   NOTARY_PROFILE         xcrun notarytool keychain profile name for DMG notarization & stapling
+#                          (requires DEVELOPER_ID_IDENTITY / SIGN_IDENTITY)
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -26,12 +33,37 @@ cp -R "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
 strip -S -x "$STAGE_DIR/$APP_NAME.app/Contents/MacOS/$APP_NAME"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."
+RELEASE_SIGN_IDENTITY="${DEVELOPER_ID_IDENTITY:-${SIGN_IDENTITY:-}}"
 ENTITLEMENTS_PATH="$PROJECT_DIR/Resources/DotSay.entitlements"
-codesign --force --options runtime --entitlements "$ENTITLEMENTS_PATH" --sign - --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
-codesign --verify --verbose=2 "$STAGE_DIR/$APP_NAME.app"
 
-cat > "$STAGE_DIR/首次打开说明.txt" <<'EOF'
+if [[ -n "$RELEASE_SIGN_IDENTITY" && "$RELEASE_SIGN_IDENTITY" != "-" ]]; then
+    echo "[2/4] Re-signing staged app with Developer ID identity ($RELEASE_SIGN_IDENTITY) & Hardened Runtime..."
+    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_PATH" --sign "$RELEASE_SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
+    codesign --verify --deep --strict --verbose=2 "$STAGE_DIR/$APP_NAME.app"
+
+    cat > "$STAGE_DIR/首次打开说明.txt" <<'EOF'
+DotSay 安装与首次打开说明 / First Launch Guide
+(macOS 13+ · Apple Silicon & Intel Universal)
+
+[中文]
+1. 将 DotSay.app 拖入右侧「Applications（应用程序）」文件夹。
+2. 首次启动后，按 3 步引导授予以下权限：
+   - 麦克风 (Microphone)
+   - 输入监控 (Input Monitoring)
+   - 辅助功能 (Accessibility)
+3. 在设置「模型」页填入你自己的云端 API Key 即可使用。
+
+[English]
+1. Drag DotSay.app into the Applications folder.
+2. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
+3. Add your own cloud API key(s) in Settings → Models to start dictating.
+EOF
+else
+    echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."
+    codesign --force --options runtime --entitlements "$ENTITLEMENTS_PATH" --sign - --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
+    codesign --verify --verbose=2 "$STAGE_DIR/$APP_NAME.app"
+
+    cat > "$STAGE_DIR/首次打开说明.txt" <<'EOF'
 DotSay 安装与首次打开说明 / First Launch Guide
 (macOS 13+ · Apple Silicon & Intel Universal)
 
@@ -56,6 +88,7 @@ DotSay 安装与首次打开说明 / First Launch Guide
 3. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
 4. Add your own cloud API key(s) in Settings → Models to start dictating.
 EOF
+fi
 
 echo "[3/4] Creating compressed DMG ($DMG_NAME)..."
 hdiutil create \
@@ -64,6 +97,19 @@ hdiutil create \
     -ov \
     -format UDZO \
     "$DMG_PATH"
+
+if [[ -n "$RELEASE_SIGN_IDENTITY" && "$RELEASE_SIGN_IDENTITY" != "-" ]]; then
+    echo "  -> Signing DMG with Developer ID identity..."
+    codesign --force --timestamp --sign "$RELEASE_SIGN_IDENTITY" "$DMG_PATH"
+
+    if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+        echo "  -> Submitting DMG for Apple notarization (profile: $NOTARY_PROFILE)..."
+        xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+        echo "  -> Stapling notarization ticket..."
+        xcrun stapler staple "$DMG_PATH"
+        xcrun stapler validate "$DMG_PATH"
+    fi
+fi
 
 echo "[4/4] Cleaning up staging folder..."
 rm -rf "$STAGE_DIR"

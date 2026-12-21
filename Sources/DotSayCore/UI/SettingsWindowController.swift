@@ -49,33 +49,42 @@ public final class SettingsWindowController {
     private let store: ConfigStore
     private let historyStore: HistoryStore
     private let updateChecker: UpdateChecker
+    private let appUpdater: AppUpdater
     private let tabRouter = SettingsTabRouter()
     private let onCapturingShortcutChanged: (Bool) -> Void
     private let onStartCapturingMouseButton: (@escaping (MouseTriggerButton) -> Void) -> Void
     private let onStopCapturingMouseButton: () -> Void
     private let onRestartInputMonitor: () -> Void
     private let onOpenOnboarding: () -> Void
+    private let onOpenUpdateWindow: () -> Void
+    private let onStartInAppUpdate: (AppReleaseInfo) -> Void
     private let inputMonitorMode: () -> GlobalInputMonitor.TapMode
 
     public init(
         store: ConfigStore,
         historyStore: HistoryStore,
         updateChecker: UpdateChecker? = nil,
+        appUpdater: AppUpdater? = nil,
         onCapturingShortcutChanged: @escaping (Bool) -> Void,
         onStartCapturingMouseButton: @escaping (@escaping (MouseTriggerButton) -> Void) -> Void = { _ in },
         onStopCapturingMouseButton: @escaping () -> Void = {},
         onRestartInputMonitor: @escaping () -> Void,
         onOpenOnboarding: @escaping () -> Void = {},
+        onOpenUpdateWindow: @escaping () -> Void = {},
+        onStartInAppUpdate: @escaping (AppReleaseInfo) -> Void = { _ in },
         inputMonitorMode: @escaping () -> GlobalInputMonitor.TapMode
     ) {
         self.store = store
         self.historyStore = historyStore
         self.updateChecker = updateChecker ?? .shared
+        self.appUpdater = appUpdater ?? .shared
         self.onCapturingShortcutChanged = onCapturingShortcutChanged
         self.onStartCapturingMouseButton = onStartCapturingMouseButton
         self.onStopCapturingMouseButton = onStopCapturingMouseButton
         self.onRestartInputMonitor = onRestartInputMonitor
         self.onOpenOnboarding = onOpenOnboarding
+        self.onOpenUpdateWindow = onOpenUpdateWindow
+        self.onStartInAppUpdate = onStartInAppUpdate
         self.inputMonitorMode = inputMonitorMode
     }
 
@@ -101,11 +110,14 @@ public final class SettingsWindowController {
             historyStore: historyStore,
             tabRouter: tabRouter,
             updateChecker: updateChecker,
+            appUpdater: appUpdater,
             onCapturingShortcutChanged: onCapturingShortcutChanged,
             onStartCapturingMouseButton: onStartCapturingMouseButton,
             onStopCapturingMouseButton: onStopCapturingMouseButton,
             onRestartInputMonitor: onRestartInputMonitor,
             onOpenOnboarding: onOpenOnboarding,
+            onOpenUpdateWindow: onOpenUpdateWindow,
+            onStartInAppUpdate: onStartInAppUpdate,
             inputMonitorMode: inputMonitorMode
         )
         let hosting = NSHostingController(rootView: rootView)

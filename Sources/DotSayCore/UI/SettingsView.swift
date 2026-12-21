@@ -92,11 +92,14 @@ public struct SettingsView: View {
     @ObservedObject var historyStore: HistoryStore
     @ObservedObject var tabRouter: SettingsTabRouter
     @ObservedObject var updateChecker: UpdateChecker
+    @ObservedObject var appUpdater: AppUpdater
     var onCapturingShortcutChanged: (Bool) -> Void
     var onStartCapturingMouseButton: (@escaping (MouseTriggerButton) -> Void) -> Void
     var onStopCapturingMouseButton: () -> Void
     var onRestartInputMonitor: () -> Void
     var onOpenOnboarding: () -> Void
+    var onOpenUpdateWindow: () -> Void
+    var onStartInAppUpdate: (AppReleaseInfo) -> Void
     var inputMonitorMode: () -> GlobalInputMonitor.TapMode
 
     @StateObject private var vm = SettingsViewModel()
@@ -109,22 +112,28 @@ public struct SettingsView: View {
         historyStore: HistoryStore,
         tabRouter: SettingsTabRouter,
         updateChecker: UpdateChecker? = nil,
+        appUpdater: AppUpdater? = nil,
         onCapturingShortcutChanged: @escaping (Bool) -> Void,
         onStartCapturingMouseButton: @escaping (@escaping (MouseTriggerButton) -> Void) -> Void = { _ in },
         onStopCapturingMouseButton: @escaping () -> Void = {},
         onRestartInputMonitor: @escaping () -> Void,
         onOpenOnboarding: @escaping () -> Void = {},
+        onOpenUpdateWindow: @escaping () -> Void = {},
+        onStartInAppUpdate: @escaping (AppReleaseInfo) -> Void = { _ in },
         inputMonitorMode: @escaping () -> GlobalInputMonitor.TapMode
     ) {
         self.store = store
         self.historyStore = historyStore
         self.tabRouter = tabRouter
         self.updateChecker = updateChecker ?? .shared
+        self.appUpdater = appUpdater ?? .shared
         self.onCapturingShortcutChanged = onCapturingShortcutChanged
         self.onStartCapturingMouseButton = onStartCapturingMouseButton
         self.onStopCapturingMouseButton = onStopCapturingMouseButton
         self.onRestartInputMonitor = onRestartInputMonitor
         self.onOpenOnboarding = onOpenOnboarding
+        self.onOpenUpdateWindow = onOpenUpdateWindow
+        self.onStartInAppUpdate = onStartInAppUpdate
         self.inputMonitorMode = inputMonitorMode
     }
 
@@ -1273,11 +1282,8 @@ public struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(updateChecker.availableRelease != nil ? "查看更新…" : "检查更新") {
-                        tabRouter.selectedTab = .about
-                        if updateChecker.availableRelease == nil {
-                            updateChecker.checkForUpdates(userInitiated: true)
-                        }
+                    Button(generalUpdateButtonTitle) {
+                        onOpenUpdateWindow()
                     }
                     .controlSize(.small)
                 }
@@ -1448,20 +1454,10 @@ public struct SettingsView: View {
                     )
                 }
 
+                updaterStatusStrip
+
                 HStack(spacing: 10) {
-                    Button {
-                        updateChecker.openDownloadOrReleasePage(for: release)
-                    } label: {
-                        if let size = release.formattedAssetSize, release.downloadURL != nil {
-                            Label("下载新版 (.dmg · \(size))", systemImage: "arrow.down.circle")
-                        } else if release.downloadURL != nil {
-                            Label("下载新版 (.dmg)", systemImage: "arrow.down.circle")
-                        } else {
-                            Label("前往下载", systemImage: "arrow.up.right.square")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    updatePrimaryActionButton(for: release)
 
                     Button("查看发布页") {
                         updateChecker.openReleasePage(for: release)
@@ -1534,6 +1530,169 @@ public struct SettingsView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 20))
                 .foregroundStyle(.orange)
+        }
+    }
+
+    private var generalUpdateButtonTitle: String {
+        switch appUpdater.installState {
+        case .readyToInstall:
+            return "安装并重启…"
+        case .downloading, .verifying:
+            return "查看更新进度…"
+        case .installing:
+            return "正在安装…"
+        case .idle, .failed:
+            return updateChecker.availableRelease != nil ? "查看更新…" : "检查更新"
+        }
+    }
+
+    @ViewBuilder
+    private var updaterStatusStrip: some View {
+        switch appUpdater.installState {
+        case .downloading(_, let progress, let bytesReceived, let totalBytes):
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text("正在下载更新…")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Spacer()
+                    let receivedText = ByteCountFormatter.string(fromByteCount: max(0, bytesReceived), countStyle: .file)
+                    if let totalBytes, totalBytes > 0 {
+                        let totalText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+                        Text("\(receivedText) / \(totalText)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(receivedText)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let progress {
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.accentColor.opacity(0.08))
+            )
+        case .verifying(_, let stageDescription):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(stageDescription)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.accentColor.opacity(0.08))
+            )
+        case .readyToInstall(let prepared):
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.green)
+                Text("v\(prepared.release.version) 已校验完成，可立即安装并重启")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.green.opacity(0.09))
+            )
+        case .installing:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在安装并重启 DotSay…")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.accentColor.opacity(0.08))
+            )
+        case .failed(_, let message):
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.orange.opacity(0.08))
+            )
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func updatePrimaryActionButton(for release: AppReleaseInfo) -> some View {
+        switch appUpdater.installState {
+        case .readyToInstall:
+            Button {
+                appUpdater.installAndRelaunch()
+            } label: {
+                Label("安装并重启应用", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        case .downloading, .verifying:
+            Button("查看下载进度") {
+                onOpenUpdateWindow()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        case .installing:
+            Button("正在安装…") {}
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(true)
+        case .idle, .failed:
+            if release.downloadURL != nil, release.assetFormat != nil {
+                Button {
+                    onStartInAppUpdate(release)
+                } label: {
+                    if let size = release.formattedAssetSize {
+                        Label("立即更新 (\(size))", systemImage: "arrow.down.circle")
+                    } else {
+                        Label("立即更新", systemImage: "arrow.down.circle")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button {
+                    updateChecker.openDownloadOrReleasePage(for: release)
+                } label: {
+                    Label("前往下载", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
         }
     }
 

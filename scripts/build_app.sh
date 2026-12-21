@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Optional environment variables:
+#   BUNDLE_ID     Override bundle identifier (default: com.dotsay.app)
+#   BUILD_ARCH    "universal" (default) or "native" (or pass --native)
+#   SIGN_IDENTITY Explicit codesign identity (e.g. "Developer ID Application: ...", or "-" for ad-hoc)
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -54,21 +59,31 @@ printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 plutil -lint "$CONTENTS_DIR/Info.plist" >/dev/null
 
 echo "[3/4] Code signing bundle (Bundle ID: $BUNDLE_ID)..."
-CERT_HASH=""
-if command -v security >/dev/null 2>&1; then
-    CERT_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
-        | awk '/Apple Development:/ {print $2; exit}' || true)"
-fi
-
 ENTITLEMENTS_PATH="$PROJECT_DIR/Resources/DotSay.entitlements"
 SIGN_ARGS=(--force --options runtime --entitlements "$ENTITLEMENTS_PATH" --identifier "$BUNDLE_ID")
 
-if [[ -n "$CERT_HASH" && "$CERT_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]; then
-    echo "  -> Using local Apple Development certificate with Hardened Runtime (TCC permissions persist across rebuilds)."
-    codesign "${SIGN_ARGS[@]}" --sign "$CERT_HASH" "$APP_DIR"
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        echo "  -> Using explicit ad-hoc signature (-) with Hardened Runtime."
+        codesign "${SIGN_ARGS[@]}" --sign - "$APP_DIR"
+    else
+        echo "  -> Using explicit signing identity ($SIGN_IDENTITY) with Hardened Runtime and secure timestamp."
+        codesign "${SIGN_ARGS[@]}" --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+    fi
 else
-    echo "  -> No Apple Development certificate found; falling back to ad-hoc signature (-) with Hardened Runtime."
-    codesign "${SIGN_ARGS[@]}" --sign - "$APP_DIR"
+    CERT_HASH=""
+    if command -v security >/dev/null 2>&1; then
+        CERT_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
+            | awk '/Apple Development:/ {print $2; exit}' || true)"
+    fi
+
+    if [[ -n "$CERT_HASH" && "$CERT_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        echo "  -> Using local Apple Development certificate with Hardened Runtime (TCC permissions persist across rebuilds)."
+        codesign "${SIGN_ARGS[@]}" --sign "$CERT_HASH" "$APP_DIR"
+    else
+        echo "  -> No Apple Development certificate found; falling back to ad-hoc signature (-) with Hardened Runtime."
+        codesign "${SIGN_ARGS[@]}" --sign - "$APP_DIR"
+    fi
 fi
 
 echo "[4/4] Verifying bundle signature & architectures..."

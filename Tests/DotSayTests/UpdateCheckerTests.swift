@@ -243,4 +243,78 @@ struct UpdateCheckerTests {
         let decoded = try JSONDecoder().decode(BehaviorConfig.self, from: encoded)
         #expect(decoded.autoCheckForUpdates == false)
     }
+
+    @Test func parseSHA256DigestNormalizesValidValuesAndRejectsInvalidOnes() {
+        let upper = "SHA256:97979064AE22FA9B13C0D65B4546BA7C016580563A8941840701047D489893C2"
+        #expect(
+            UpdateChecker.parseSHA256Digest(upper)
+                == "97979064ae22fa9b13c0d65b4546ba7c016580563a8941840701047d489893c2"
+        )
+        #expect(UpdateChecker.parseSHA256Digest("  sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ")
+            == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+
+        #expect(UpdateChecker.parseSHA256Digest(nil) == nil)
+        #expect(UpdateChecker.parseSHA256Digest("") == nil)
+        #expect(UpdateChecker.parseSHA256Digest("md5:0123456789abcdef0123456789abcdef") == nil)
+        #expect(UpdateChecker.parseSHA256Digest("sha256:1234") == nil)
+        #expect(UpdateChecker.parseSHA256Digest("sha256:zzzz9064ae22fa9b13c0d65b4546ba7c016580563a8941840701047d489893c2") == nil)
+        #expect(UpdateChecker.parseSHA256Digest("97979064ae22fa9b13c0d65b4546ba7c016580563a8941840701047d489893c2") == nil)
+    }
+
+    @Test func parseLatestReleaseDecodesDigestAndFallsBackToZipAsset() throws {
+        let dmgWithDigestJSON = """
+        {
+          "tag_name": "v0.1.4",
+          "html_url": "https://github.com/Jackupupup/DotSay/releases/tag/v0.1.4",
+          "assets": [
+            {
+              "name": "DotSay-0.1.4-macOS-Universal.dmg",
+              "size": 3181274,
+              "digest": "sha256:97979064AE22FA9B13C0D65B4546BA7C016580563A8941840701047D489893C2",
+              "browser_download_url": "https://github.com/Jackupupup/DotSay/releases/download/v0.1.4/DotSay-0.1.4-macOS-Universal.dmg"
+            }
+          ]
+        }
+        """
+        let dmgEval = try UpdateChecker.parseLatestRelease(data: Data(dmgWithDigestJSON.utf8), currentVersion: "0.1.3")
+        guard case .updateAvailable(let dmgRelease) = dmgEval else {
+            Issue.record("Expected updateAvailable for dmg")
+            return
+        }
+        #expect(dmgRelease.assetFormat == .dmg)
+        #expect(dmgRelease.assetSHA256 == "97979064ae22fa9b13c0d65b4546ba7c016580563a8941840701047d489893c2")
+
+        let zipFallbackJSON = """
+        {
+          "tag_name": "v0.1.5",
+          "html_url": "https://github.com/Jackupupup/DotSay/releases/tag/v0.1.5",
+          "assets": [
+            {
+              "name": "checksums.txt",
+              "size": 120,
+              "browser_download_url": "https://github.com/Jackupupup/DotSay/releases/download/v0.1.5/checksums.txt"
+            },
+            {
+              "name": "DotSay-0.1.5-arm64.zip",
+              "size": 2200000,
+              "browser_download_url": "https://github.com/Jackupupup/DotSay/releases/download/v0.1.5/DotSay-0.1.5-arm64.zip"
+            },
+            {
+              "name": "DotSay-0.1.5-macOS-Universal.zip",
+              "size": 3000000,
+              "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "browser_download_url": "https://github.com/Jackupupup/DotSay/releases/download/v0.1.5/DotSay-0.1.5-macOS-Universal.zip"
+            }
+          ]
+        }
+        """
+        let zipEval = try UpdateChecker.parseLatestRelease(data: Data(zipFallbackJSON.utf8), currentVersion: "0.1.3")
+        guard case .updateAvailable(let zipRelease) = zipEval else {
+            Issue.record("Expected updateAvailable for zip fallback")
+            return
+        }
+        #expect(zipRelease.assetName == "DotSay-0.1.5-macOS-Universal.zip")
+        #expect(zipRelease.assetFormat == .zip)
+        #expect(zipRelease.assetSHA256 == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    }
 }
