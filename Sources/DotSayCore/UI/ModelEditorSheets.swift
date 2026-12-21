@@ -453,7 +453,7 @@ public struct ASRProfileEditorSheet: View {
                                     }
                                 } else {
                                     labeledRow("App ID") {
-                                        TextField("如：8147232463", text: $editor.draft.doubaoAppId)
+                                        TextField("如：1234567890", text: $editor.draft.doubaoAppId)
                                             .textFieldStyle(.roundedBorder)
                                             .id("asr-doubao-appid-\(editor.selectedVendor.rawValue)")
                                     }

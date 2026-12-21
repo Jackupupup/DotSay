@@ -211,6 +211,7 @@ public enum DoubaoProtocol {
 public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Sendable {
     private let config: ASRConfig
     private let finishTimeoutNanoseconds: UInt64
+    private let redirectDelegate = SecureRedirectDelegate()
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
 
@@ -251,7 +252,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         let urlConfig = URLSessionConfiguration.ephemeral
         urlConfig.timeoutIntervalForRequest = 10
         urlConfig.timeoutIntervalForResource = 120
-        self.session = URLSession(configuration: urlConfig)
+        self.session = URLSession(configuration: urlConfig, delegate: redirectDelegate, delegateQueue: nil)
     }
 
     deinit {
@@ -269,7 +270,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         }
 
         let endpointString = config.doubaoEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: endpointString), url.scheme == "wss" || url.scheme == "ws" else {
+        guard let url = EndpointValidator.validatedWSSURL(from: endpointString) else {
             lock.lock()
             lastError = ASRError.invalidEndpoint(endpointString)
             isClosed = true
@@ -516,13 +517,13 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
                     }
                 }
             case .error(let code, let message):
-                fail(with: ASRError.serverError(code: code, message: message))
+                fail(with: ASRError.serverError(code: code, message: LogSanitizer.redactSecrets(in: message)))
             case .ignored:
                 break
             }
         } catch {
             // Keep listening on minor parse glitch; timeout handles stalls.
-            NSLog("[DotSay] Doubao frame parse warning: %@", String(describing: error))
+            NSLog("[DotSay] Doubao frame parse warning: %@", LogSanitizer.safeErrorSummary(error))
         }
     }
 

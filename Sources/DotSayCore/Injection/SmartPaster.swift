@@ -7,6 +7,48 @@ public enum SmartPaster {
         let entries: [(type: NSPasteboard.PasteboardType, data: Data)]
     }
 
+    /// Strips ASCII control characters (including ESC) and flattens newlines when pasting into terminals
+    /// so untrusted/unexpected multiline output cannot execute commands on paste.
+    public static func sanitizeForPaste(_ text: String, isTerminal: Bool) -> String {
+        var scalars: [UnicodeScalar] = []
+        scalars.reserveCapacity(text.unicodeScalars.count)
+        var lastWasSpace = false
+
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v == 0x0A || v == 0x0D { // \n or \r
+                if isTerminal {
+                    if !lastWasSpace {
+                        scalars.append(" ")
+                        lastWasSpace = true
+                    }
+                } else {
+                    scalars.append(scalar)
+                    lastWasSpace = false
+                }
+            } else if v == 0x09 { // \t
+                if isTerminal {
+                    if !lastWasSpace {
+                        scalars.append(" ")
+                        lastWasSpace = true
+                    }
+                } else {
+                    scalars.append(scalar)
+                    lastWasSpace = false
+                }
+            } else if v < 0x20 || v == 0x7F {
+                // Drop ASCII control characters such as ESC (0x1B) or NUL.
+                continue
+            } else {
+                scalars.append(scalar)
+                lastWasSpace = (scalar == " ")
+            }
+        }
+
+        let result = String(String.UnicodeScalarView(scalars))
+        return isTerminal ? result.trimmingCharacters(in: .whitespacesAndNewlines) : result
+    }
+
     @MainActor
     public static func paste(_ text: String, restoreDelayMs: Int = 200) {
         let pasteboard = NSPasteboard.general

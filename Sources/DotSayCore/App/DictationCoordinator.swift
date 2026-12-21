@@ -543,9 +543,13 @@ public final class DictationCoordinator: ObservableObject {
                 if shouldCopyOnly {
                     SmartPaster.copyOnly(finalText)
                 } else {
-                    SmartPaster.paste(finalText, restoreDelayMs: cfg.behavior.pasteRestoreDelayMs)
+                    let isTerminal = AXTextReader.isTerminalBundleID(
+                        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                    )
+                    let textToPaste = SmartPaster.sanitizeForPaste(finalText, isTerminal: isTerminal)
+                    SmartPaster.paste(textToPaste, restoreDelayMs: cfg.behavior.pasteRestoreDelayMs)
                     if cfg.dictionary.autoLearnEnabled {
-                        self.editLearner.beginObservation(pastedText: finalText) { [weak self] source, target in
+                        self.editLearner.beginObservation(pastedText: textToPaste) { [weak self] source, target in
                             guard let self = self else { return }
                             self.recordLearnedReplacement(source: source, target: target)
                         }

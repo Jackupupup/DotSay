@@ -11,7 +11,7 @@ public enum ASRError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingCredentials: return "尚未配置语音识别 API 凭据"
-        case .invalidEndpoint(let url): return "无效的语音识别端点：\(url)"
+        case .invalidEndpoint(let url): return "无效或非加密（HTTPS/WSS）的语音识别端点：\(url)"
         case .serverError(let code, let message):
             let lower = message.lowercased()
             switch code {

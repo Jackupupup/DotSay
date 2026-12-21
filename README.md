@@ -82,7 +82,7 @@ DotSay stores all settings and history strictly on your Mac:
 | Config & API keys | `~/Library/Application Support/DotSay/config.json` | `0600` |
 | Dictation history | `~/Library/Application Support/DotSay/history.json` | `0600` |
 
-Audio and text are sent **only** to the cloud API endpoints you explicitly configure.
+Audio and text are sent **only** over TLS (`https://` / `wss://`) to the cloud API endpoints you explicitly configure. Optional Smart Context (active app name and surrounding cursor text) is **disabled by default**; when enabled in **Settings → General**, DotSay automatically skips password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
 
 ---
 

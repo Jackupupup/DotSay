@@ -27,7 +27,7 @@ public final class ConfigStore: ObservableObject {
             let decoder = JSONDecoder()
             return try decoder.decode(AppConfig.self, from: data)
         } catch {
-            NSLog("[DotSay] Failed to decode config at %@: %@", url.path, String(describing: error))
+            NSLog("[DotSay] Failed to decode config: %@", LogSanitizer.safeErrorSummary(error))
             return nil
         }
     }
@@ -40,22 +40,14 @@ public final class ConfigStore: ObservableObject {
 
     @discardableResult
     public func save() -> Bool {
-        let fm = FileManager.default
-        let directory = fileURL.deletingLastPathComponent()
         do {
-            if !fm.fileExists(atPath: directory.path) {
-                try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [
-                    .posixPermissions: 0o700
-                ])
-            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(config)
-            try data.write(to: fileURL, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try SecureFileWriter.writeAtomically(data, to: fileURL)
             return true
         } catch {
-            NSLog("[DotSay] Failed to save config at %@: %@", fileURL.path, String(describing: error))
+            NSLog("[DotSay] Failed to save config: %@", LogSanitizer.safeErrorSummary(error))
             return false
         }
     }

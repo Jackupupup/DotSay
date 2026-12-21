@@ -82,7 +82,7 @@
 | 配置与 API Key | `~/Library/Application Support/DotSay/config.json` | `0600` |
 | 历史转写记录 | `~/Library/Application Support/DotSay/history.json` | `0600` |
 
-音频与文本**仅**会发送给你自己配置并启用的云端 API 接口。
+音频与文本**仅**通过加密通道（`https://` / `wss://`）发送给你自己配置并启用的云端 API 接口。可选的「智能上下文」（活动应用名与光标前后文本）**默认关闭**；即使在「设置 → 通用」手动开启，也会自动跳过密码框、密码管理器、终端以及 `.env`、`.pem`、`.key` 等敏感窗口。
 
 ---
 

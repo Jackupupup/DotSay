@@ -240,6 +240,11 @@ public final class PostPasteEditLearner {
                     continue
                 }
 
+                guard !AXTextReader.isSecureTextField(rawFocused) else {
+                    Self.logger.debug("Skipped secure text field observation (pid=\(pid, privacy: .public))")
+                    return
+                }
+
                 let resolved = AXTextReader.resolveEditableContainer(from: rawFocused)
                 let rawRole = AXTextReader.roleName(of: rawFocused)
                 let resolvedRole = AXTextReader.roleName(of: resolved)

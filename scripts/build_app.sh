@@ -59,12 +59,15 @@ if command -v security >/dev/null 2>&1; then
         | awk '/Apple Development:/ {print $2; exit}' || true)"
 fi
 
+ENTITLEMENTS_PATH="$PROJECT_DIR/Resources/DotSay.entitlements"
+SIGN_ARGS=(--force --options runtime --entitlements "$ENTITLEMENTS_PATH" --identifier "$BUNDLE_ID")
+
 if [[ -n "$CERT_HASH" && "$CERT_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]; then
-    echo "  -> Using local Apple Development certificate (TCC permissions persist across rebuilds)."
-    codesign --force --sign "$CERT_HASH" --identifier "$BUNDLE_ID" "$APP_DIR"
+    echo "  -> Using local Apple Development certificate with Hardened Runtime (TCC permissions persist across rebuilds)."
+    codesign "${SIGN_ARGS[@]}" --sign "$CERT_HASH" "$APP_DIR"
 else
-    echo "  -> No Apple Development certificate found; falling back to ad-hoc signature (-)."
-    codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_DIR"
+    echo "  -> No Apple Development certificate found; falling back to ad-hoc signature (-) with Hardened Runtime."
+    codesign "${SIGN_ARGS[@]}" --sign - "$APP_DIR"
 fi
 
 echo "[4/4] Verifying bundle signature & architectures..."

@@ -7,3 +7,9 @@ build/
 *.xcworkspace
 *.xcodeproj
 .vscode/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+config.json

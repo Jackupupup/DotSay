@@ -369,9 +369,10 @@ public struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("接入云端语音与润色模型")
                     .font(.title3.weight(.semibold))
-                Text("只需填入自己云端账号的 API Key，凭据仅保存在本机，不会上传到任何第三方服务器。")
+                Text("只需填入自己云端账号的 API Key，凭据仅以 0600 权限保存在本机。录音与转写文本仅发送至你配置的 HTTPS/WSS 服务；应用名与光标上下文默认关闭，可在「设置 → 通用」按需开启。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             modelSummaryCard(
