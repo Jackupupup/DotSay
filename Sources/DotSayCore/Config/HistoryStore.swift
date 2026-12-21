@@ -7,6 +7,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     public var finalText: String
     public var rawASRText: String
     public var elapsedSeconds: Double?
+    public var asrElapsedSeconds: Double?
+    public var llmElapsedSeconds: Double?
     public var appName: String?
     public var asrModelName: String?
     public var llmModelName: String?
@@ -22,6 +24,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         finalText: String,
         rawASRText: String = "",
         elapsedSeconds: Double? = nil,
+        asrElapsedSeconds: Double? = nil,
+        llmElapsedSeconds: Double? = nil,
         appName: String? = nil,
         asrModelName: String? = nil,
         llmModelName: String? = nil,
@@ -32,6 +36,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.finalText = finalText
         self.rawASRText = rawASRText
         self.elapsedSeconds = elapsedSeconds
+        self.asrElapsedSeconds = asrElapsedSeconds
+        self.llmElapsedSeconds = llmElapsedSeconds
         self.appName = appName
         self.asrModelName = asrModelName
         self.llmModelName = llmModelName
@@ -39,7 +45,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAt, finalText, rawASRText, elapsedSeconds
+        case id, createdAt, finalText, rawASRText, elapsedSeconds, asrElapsedSeconds, llmElapsedSeconds
         case appName, asrModelName, llmModelName, copiedOnly
     }
 
@@ -50,6 +56,8 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         self.finalText = try c.decodeIfPresent(String.self, forKey: .finalText) ?? ""
         self.rawASRText = try c.decodeIfPresent(String.self, forKey: .rawASRText) ?? ""
         self.elapsedSeconds = try c.decodeIfPresent(Double.self, forKey: .elapsedSeconds)
+        self.asrElapsedSeconds = try c.decodeIfPresent(Double.self, forKey: .asrElapsedSeconds)
+        self.llmElapsedSeconds = try c.decodeIfPresent(Double.self, forKey: .llmElapsedSeconds)
         self.appName = try c.decodeIfPresent(String.self, forKey: .appName)
         self.asrModelName = try c.decodeIfPresent(String.self, forKey: .asrModelName)
         self.llmModelName = try c.decodeIfPresent(String.self, forKey: .llmModelName)

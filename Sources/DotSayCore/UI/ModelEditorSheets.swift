@@ -543,7 +543,7 @@ public struct ASRProfileEditorSheet: View {
                                         Text(editor.testResult)
                                             .font(.caption)
                                             .foregroundStyle(isOK ? .green : .orange)
-                                            .lineLimit(2)
+                                            .lineLimit(3)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .help(editor.testResult)
@@ -949,7 +949,7 @@ public struct LLMProfileEditorSheet: View {
                                         Text(editor.testResult)
                                             .font(.caption)
                                             .foregroundStyle(isOK ? .green : .orange)
-                                            .lineLimit(2)
+                                            .lineLimit(3)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .help(editor.testResult)
@@ -986,14 +986,25 @@ public struct LLMProfileEditorSheet: View {
                                             .textFieldStyle(.roundedBorder)
                                     }
                                 }
-                                if !LLMCorrector.isAnthropicRequest(preset: editor.selectedPreset, baseURL: editor.draft.baseURL) {
-                                    labeledRow("关思考策略") {
+                                labeledRow("思考策略") {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Picker("", selection: $editor.draft.thinkingMode) {
                                             ForEach(LLMThinkingMode.allCases) { mode in
                                                 Text(mode.displayName).tag(mode)
                                             }
                                         }
                                         .labelsHidden()
+
+                                        if editor.draft.thinkingMode == .auto {
+                                            let resolved = editor.draft.thinkingMode.resolvedStrategy(
+                                                preset: editor.selectedPreset,
+                                                model: editor.draft.model,
+                                                baseURL: editor.draft.baseURL
+                                            )
+                                            Text("当前自动适配：\(resolved.shortSummary)")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                                 labeledRow("超时时间") {
@@ -1075,14 +1086,33 @@ public struct LLMProfileEditorSheet: View {
         Task {
             do {
                 let corrector = LLMCorrector()
-                let output = try await corrector.correct(
+                let result = try await corrector.correctDetailed(
                     text: "呃那个今天我想测试一下语音输入纠错功能。",
                     profile: profile,
                     systemPrompt: prompt
                 )
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
+                let statusText: String
+                if result.detectedThinking {
+                    let isLowStrategy = result.appliedStrategy == .reasoningEffortLow
+                        || result.appliedStrategy == .anthropicEffortLow
+                        || result.appliedStrategy == .anthropicBetweenToolsLow
+                    if isLowStrategy {
+                        if ms >= 3000 {
+                            statusText = "成功（\(ms)ms · 低思考，该模型不可完全关思考）：\(result.text)"
+                        } else {
+                            statusText = "成功（\(ms)ms · 低思考）：\(result.text)"
+                        }
+                    } else {
+                        statusText = "成功（\(ms)ms · 检测到深度思考，建议切换关思考或极速模型）：\(result.text)"
+                    }
+                } else if result.didFallbackFromUnsupportedParam {
+                    statusText = "成功（\(ms)ms · 已自动兼容参数）：\(result.text)"
+                } else {
+                    statusText = "成功（\(ms)ms）：\(result.text)"
+                }
                 await MainActor.run {
-                    editor.testResult = "成功（\(ms)ms）：\(output)"
+                    editor.testResult = statusText
                     editor.testing = false
                 }
             } catch {

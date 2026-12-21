@@ -202,7 +202,7 @@ public enum ProviderCatalog {
             subtitle: "通义千问 Qwen3.8 · 首选",
             sfSymbol: "cloud.fill",
             defaultBaseURL: LLMPreset.bailian.defaultBaseURL,
-            defaultThinkingMode: .reasoningEffortNone,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "qwen3.8-flash", displayName: "Qwen3.8-Flash", badge: "推荐"),
@@ -217,7 +217,7 @@ public enum ProviderCatalog {
             subtitle: "DeepSeek / Doubao 托管",
             sfSymbol: "flame.fill",
             defaultBaseURL: LLMPreset.volcArk.defaultBaseURL,
-            defaultThinkingMode: .reasoningEffortNone,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "deepseek-v4-1-flash-261214", displayName: "DeepSeek-V4.1-Flash", badge: "推荐"),
@@ -233,12 +233,12 @@ public enum ProviderCatalog {
             subtitle: "官方直连 API",
             sfSymbol: "cpu",
             defaultBaseURL: LLMPreset.deepseek.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "deepseek-flash", displayName: "DeepSeek Flash", badge: "推荐"),
-                PresetModelOption(modelID: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro"),
-                PresetModelOption(modelID: "deepseek-chat", displayName: "DeepSeek Chat")
+                PresetModelOption(modelID: "deepseek-chat", displayName: "DeepSeek Chat"),
+                PresetModelOption(modelID: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro")
             ]
         ),
         LLMVendorMeta(
@@ -249,7 +249,7 @@ public enum ProviderCatalog {
             subtitle: "GLM Flash 系列",
             sfSymbol: "bolt.shield.fill",
             defaultBaseURL: LLMPreset.zhipu.defaultBaseURL,
-            defaultThinkingMode: .thinkingDisabled,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "glm-5.3-flash", displayName: "GLM-5.3-Flash", badge: "推荐"),
@@ -264,10 +264,11 @@ public enum ProviderCatalog {
             subtitle: "Moonshot 官方 API",
             sfSymbol: "moon.stars.fill",
             defaultBaseURL: LLMPreset.kimi.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
-                PresetModelOption(modelID: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro", badge: "推荐")
+                PresetModelOption(modelID: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro", badge: "推荐"),
+                PresetModelOption(modelID: "kimi-k3.1-pro-highspeed", displayName: "Kimi K3.1 Pro Highspeed")
             ]
         ),
         LLMVendorMeta(
@@ -278,7 +279,7 @@ public enum ProviderCatalog {
             subtitle: "国内开源模型聚合",
             sfSymbol: "rectangle.stack.fill",
             defaultBaseURL: LLMPreset.siliconflow.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "deepseek-ai/DeepSeek-V4-Flash", displayName: "DeepSeek-V4-Flash", badge: "推荐"),
@@ -294,11 +295,12 @@ public enum ProviderCatalog {
             subtitle: "GPT-5 / 4o-mini",
             sfSymbol: "sparkles",
             defaultBaseURL: LLMPreset.openai.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
-                PresetModelOption(modelID: "gpt-5.6-luna", displayName: "GPT-5.6 Luna", badge: "推荐"),
-                PresetModelOption(modelID: "gpt-5.4-mini", displayName: "GPT-5.4 Mini"),
+                PresetModelOption(modelID: "gpt-5.4-mini", displayName: "GPT-5.4 Mini", badge: "推荐"),
+                PresetModelOption(modelID: "gpt-5.4-nano", displayName: "GPT-5.4 Nano"),
+                PresetModelOption(modelID: "gpt-5.6-luna", displayName: "GPT-5.6 Luna"),
                 PresetModelOption(modelID: "gpt-4o-mini", displayName: "GPT-4o Mini")
             ]
         ),
@@ -310,7 +312,7 @@ public enum ProviderCatalog {
             subtitle: "OpenAI 兼容端点",
             sfSymbol: "diamond.fill",
             defaultBaseURL: LLMPreset.gemini.defaultBaseURL,
-            defaultThinkingMode: .reasoningEffortNone,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash", badge: "推荐"),
@@ -326,7 +328,7 @@ public enum ProviderCatalog {
             subtitle: "原生 Messages API",
             sfSymbol: "a.circle.fill",
             defaultBaseURL: LLMPreset.claude.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "claude-haiku-5-5", displayName: "Claude Haiku 5.5", badge: "推荐"),
@@ -342,7 +344,7 @@ public enum ProviderCatalog {
             subtitle: "Grok 官方 API",
             sfSymbol: "bolt.circle.fill",
             defaultBaseURL: LLMPreset.xai.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "grok-4.7", displayName: "Grok 4.7", badge: "推荐"),
@@ -357,7 +359,7 @@ public enum ProviderCatalog {
             subtitle: "海外极速 LPU 推理",
             sfSymbol: "bolt.fill",
             defaultBaseURL: LLMPreset.groq.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "llama-3.1-8b-instant", displayName: "Llama 3.1 8B Instant", badge: "推荐"),
@@ -372,7 +374,7 @@ public enum ProviderCatalog {
             subtitle: "多模型统一路由",
             sfSymbol: "arrow.triangle.branch",
             defaultBaseURL: LLMPreset.openrouter.defaultBaseURL,
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "google/gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite", badge: "推荐"),
@@ -388,7 +390,7 @@ public enum ProviderCatalog {
             subtitle: "OneAPI / 中转站",
             sfSymbol: "slider.horizontal.3",
             defaultBaseURL: "",
-            defaultThinkingMode: .none,
+            defaultThinkingMode: .auto,
             hint: "填入 OpenAI 兼容接口地址、API Key 与模型 ID。",
             recommendedModels: []
         )

@@ -762,9 +762,20 @@ public struct SettingsView: View {
                 }
 
                 if let elapsed = entry.elapsedSeconds {
-                    Text(String(format: "%.1fs", elapsed))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.tertiary)
+                    if let asrSec = entry.asrElapsedSeconds, let llmSec = entry.llmElapsedSeconds {
+                        Text(String(format: "%.1fs (听写 %.1fs · AI %.1fs)", elapsed, asrSec, llmSec))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    } else if let asrSec = entry.asrElapsedSeconds {
+                        Text(String(format: "%.1fs (听写)", elapsed))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .help(String(format: "听写 %.2fs（未启用 AI 处理）", asrSec))
+                    } else {
+                        Text(String(format: "%.1fs", elapsed))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
 
                 if entry.copiedOnly {

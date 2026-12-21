@@ -12,7 +12,7 @@ struct ConfigStoreTests {
         let configURL = tempDir.appendingPathComponent("config.json", isDirectory: false)
         let store = ConfigStore(fileURL: configURL)
 
-        #expect(store.config.version == 2)
+        #expect(store.config.version == 3)
         #expect(store.config.trigger.hotkey == .fnKey)
         #expect(store.config.trigger.mouseButton == .back)
         #expect(store.config.trigger.holdThresholdSeconds == 0.35)
@@ -21,6 +21,7 @@ struct ConfigStoreTests {
         #expect(store.config.asrProfiles.count == 1)
         #expect(store.config.asrProfiles[0].kind == .doubaoStreaming)
         #expect(store.config.llmPipeline.profiles.count == 1)
+        #expect(store.config.llmPipeline.profiles[0].thinkingMode == .auto)
 
         store.update { cfg in
             cfg.trigger.holdThresholdSeconds = 0.45
@@ -38,7 +39,7 @@ struct ConfigStoreTests {
         #expect(perms == 0o600)
 
         let reloaded = ConfigStore(fileURL: configURL)
-        #expect(reloaded.config.version == 2)
+        #expect(reloaded.config.version == 3)
         #expect(reloaded.config.trigger.holdThresholdSeconds == 0.45)
         #expect(reloaded.config.behavior.audioDucking == .duck20)
         #expect(reloaded.config.asrProfiles.count == 2)
@@ -97,7 +98,7 @@ struct ConfigStoreTests {
         try Data(legacyJSON.utf8).write(to: configURL)
 
         let store = ConfigStore(fileURL: configURL)
-        #expect(store.config.version == 2)
+        #expect(store.config.version == 3)
         #expect(store.config.asrProfiles.count == 1)
         #expect(store.config.asrProfiles[0].doubaoApiKey == "dummy-doubao-v1-key")
         #expect(store.config.llmPipeline.enabled == true)
@@ -106,6 +107,7 @@ struct ConfigStoreTests {
         #expect(store.config.llmPipeline.profiles[0].preset == .volcArk)
         #expect(store.config.llmPipeline.profiles[0].model == "deepseek-v4-1-flash-261214")
         #expect(store.config.llmPipeline.profiles[0].apiKey == "dummy-ark-v1-key")
+        #expect(store.config.llmPipeline.profiles[0].thinkingMode == .auto)
     }
 
     @Test func audioDuckingDisplayNameIsSimplified() {
@@ -367,5 +369,97 @@ struct ConfigStoreTests {
         try JSONEncoder().encode(customCfg).write(to: customURL)
         let reloadedCustom = ConfigStore(fileURL: customURL)
         #expect(reloadedCustom.config.llmPipeline.systemPrompt == "我的自定义校对提示词")
+    }
+
+    @Test func migratesV2LegacyDefaultThinkingModesToAutoAndPreservesManualOverrides() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DotSayTests-ThinkingMig-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let v2JSON = """
+        {
+          "version": 2,
+          "llmPipeline": {
+            "enabled": true,
+            "systemPrompt": "test",
+            "profiles": [
+              {"id":"00000000-0000-0000-0000-000000000001","name":"DS","enabled":true,"preset":"deepseek","baseURL":"https://api.deepseek.com/v1","apiKey":"k","model":"deepseek-flash","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000002","name":"Zhipu","enabled":true,"preset":"zhipu","baseURL":"https://open.bigmodel.cn/api/paas/v4","apiKey":"k","model":"glm-5.3-flash","thinkingMode":"thinkingDisabled","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000003","name":"Gemini","enabled":true,"preset":"gemini","baseURL":"https://generativelanguage.googleapis.com/v1beta/openai","apiKey":"k","model":"gemini-3.8-flash","thinkingMode":"reasoningEffortNone","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000004","name":"OpenAI","enabled":true,"preset":"openai","baseURL":"https://api.openai.com/v1","apiKey":"k","model":"gpt-5.4-mini","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000005","name":"Kimi","enabled":true,"preset":"kimi","baseURL":"https://api.moonshot.cn/v1","apiKey":"k","model":"kimi-k3.1-pro","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000006","name":"Claude","enabled":true,"preset":"claude","baseURL":"https://api.anthropic.com/v1","apiKey":"k","model":"claude-haiku-5-5","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000007","name":"BailianManual","enabled":true,"preset":"bailian","baseURL":"https://dashscope.aliyuncs.com/compatible-mode/v1","apiKey":"k","model":"qwen3.8-flash","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000008","name":"DSManual","enabled":true,"preset":"deepseek","baseURL":"https://api.deepseek.com/v1","apiKey":"k","model":"deepseek-flash","thinkingMode":"reasoningEffortNone","timeoutSeconds":6}
+            ]
+          }
+        }
+        """
+        let v2URL = tempDir.appendingPathComponent("v2.json", isDirectory: false)
+        try Data(v2JSON.utf8).write(to: v2URL)
+
+        let store = ConfigStore(fileURL: v2URL)
+        #expect(store.config.version == 3)
+        let byName = Dictionary(uniqueKeysWithValues: store.config.llmPipeline.profiles.map { ($0.name, $0.thinkingMode) })
+        #expect(byName["DS"] == .auto)
+        #expect(byName["Zhipu"] == .auto)
+        #expect(byName["Gemini"] == .auto)
+        #expect(byName["OpenAI"] == .auto)
+        #expect(byName["Kimi"] == .auto)
+        #expect(byName["Claude"] == .auto)
+        #expect(byName["BailianManual"] == LLMThinkingMode.none)
+        #expect(byName["DSManual"] == .reasoningEffortNone)
+
+        // Already-v3 configs must NOT overwrite explicit user choices matching old v2 defaults
+        let v3JSON = """
+        {
+          "version": 3,
+          "llmPipeline": {
+            "enabled": true,
+            "systemPrompt": "test",
+            "profiles": [
+              {"id":"00000000-0000-0000-0000-000000000001","name":"DSKeep","enabled":true,"preset":"deepseek","baseURL":"https://api.deepseek.com/v1","apiKey":"k","model":"deepseek-flash","thinkingMode":"none","timeoutSeconds":6}
+            ]
+          }
+        }
+        """
+        let v3URL = tempDir.appendingPathComponent("v3.json", isDirectory: false)
+        try Data(v3JSON.utf8).write(to: v3URL)
+        let v3Store = ConfigStore(fileURL: v3URL)
+        #expect(v3Store.config.version == 3)
+        #expect(v3Store.config.llmPipeline.profiles[0].thinkingMode == .none)
+
+        // Unknown raw thinkingMode value falls back to .auto without failing decode
+        let unknownMode = try JSONDecoder().decode(LLMThinkingMode.self, from: Data(#""futureMode""#.utf8))
+        #expect(unknownMode == .auto)
+    }
+
+    @MainActor
+    @Test func historyEntryPersistsSegmentedElapsedTimesAndDecodesLegacyAsNil() throws {
+        let legacyJSON = """
+        {
+          "finalText": "你好",
+          "rawASRText": "你好",
+          "elapsedSeconds": 1.8
+        }
+        """
+        let legacy = try JSONDecoder().decode(HistoryEntry.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.elapsedSeconds == 1.8)
+        #expect(legacy.asrElapsedSeconds == nil)
+        #expect(legacy.llmElapsedSeconds == nil)
+
+        let entry = HistoryEntry(
+            finalText: "你好。",
+            rawASRText: "你好",
+            elapsedSeconds: 2.3,
+            asrElapsedSeconds: 0.9,
+            llmElapsedSeconds: 1.4
+        )
+        let encoded = try JSONEncoder().encode(entry)
+        let decoded = try JSONDecoder().decode(HistoryEntry.self, from: encoded)
+        #expect(decoded.elapsedSeconds == 2.3)
+        #expect(decoded.asrElapsedSeconds == 0.9)
+        #expect(decoded.llmElapsedSeconds == 1.4)
     }
 }

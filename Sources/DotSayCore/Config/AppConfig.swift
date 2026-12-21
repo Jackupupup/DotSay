@@ -536,19 +536,232 @@ public struct ASRConfig: Codable, Equatable, Sendable {
     }
 }
 
-public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case reasoningEffortNone
+public enum LLMThinkingStrategy: Equatable, Sendable {
     case thinkingDisabled
+    case reasoningEffortNone
+    case reasoningEffortLow
+    case enableThinkingFalse
+    case anthropicEffortLow
+    case anthropicBetweenToolsLow
+    case none
+
+    public var shortSummary: String {
+        switch self {
+        case .thinkingDisabled: return "关闭思考 (thinking: disabled)"
+        case .reasoningEffortNone: return "关闭思考 (reasoning_effort: none)"
+        case .reasoningEffortLow: return "低思考档位 (reasoning_effort: low)"
+        case .enableThinkingFalse: return "关闭思考 (enable_thinking: false)"
+        case .anthropicEffortLow: return "低思考档位 (effort: low)"
+        case .anthropicBetweenToolsLow: return "极速模式 (between_tools · low)"
+        case .none: return "不额外传参"
+        }
+    }
+
+    public var sendsExtraParameter: Bool {
+        self != .none
+    }
+}
+
+public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto
+    case thinkingDisabled
+    case reasoningEffortNone
+    case reasoningEffortLow
+    case enableThinkingFalse
     case none
 
     public var id: String { rawValue }
 
+    public init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = LLMThinkingMode(rawValue: raw) ?? .auto
+    }
+
     public var displayName: String {
         switch self {
-        case .reasoningEffortNone: return "reasoning_effort: none（推荐）"
-        case .thinkingDisabled: return "thinking: disabled"
+        case .auto: return "自动（推荐 · 极速）"
+        case .thinkingDisabled: return "关闭思考 (thinking: disabled)"
+        case .reasoningEffortNone: return "关闭思考 (reasoning_effort: none)"
+        case .reasoningEffortLow: return "低思考档位 (reasoning_effort: low)"
+        case .enableThinkingFalse: return "关闭思考 (enable_thinking: false)"
         case .none: return "不额外传参"
         }
+    }
+
+    public func resolvedStrategy(
+        preset: LLMPreset,
+        model: String,
+        baseURL: String
+    ) -> LLMThinkingStrategy {
+        let lowerBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isAnthropic = (preset == .claude)
+            || (lowerBase.contains("api.anthropic.com") && !lowerBase.contains("/chat/completions"))
+
+        if self != .auto {
+            switch self {
+            case .auto:
+                break
+            case .thinkingDisabled:
+                return .thinkingDisabled
+            case .reasoningEffortNone:
+                return isAnthropic ? .anthropicEffortLow : .reasoningEffortNone
+            case .reasoningEffortLow:
+                return isAnthropic ? .anthropicEffortLow : .reasoningEffortLow
+            case .enableThinkingFalse:
+                return isAnthropic ? .anthropicEffortLow : .enableThinkingFalse
+            case .none:
+                return .none
+            }
+        }
+
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if isAnthropic {
+            if m.contains("sonnet-5-5") || m.contains("sonnet-5.5") {
+                return .anthropicBetweenToolsLow
+            }
+            if m.contains("haiku-5") || m.contains("sonnet-5")
+                || m.contains("opus-5") || m.contains("claude-5") {
+                return .anthropicEffortLow
+            }
+            return .none
+        }
+
+        if preset == .deepseek || lowerBase.contains("api.deepseek.com") {
+            return .thinkingDisabled
+        }
+
+        if preset == .bailian || lowerBase.contains("dashscope.aliyuncs.com") || lowerBase.contains("maas.aliyuncs.com") {
+            if m.hasPrefix("qwen2") || m.hasPrefix("qwen1")
+                || m == "qwen-turbo" || m == "qwen-plus" || m == "qwen-max" {
+                return .none
+            }
+            if m.contains("deepseek") {
+                return .enableThinkingFalse
+            }
+            return .reasoningEffortNone
+        }
+
+        if preset == .volcArk || lowerBase.contains("volces.com") {
+            return .reasoningEffortNone
+        }
+
+        if preset == .zhipu || lowerBase.contains("bigmodel.cn") || lowerBase.contains("z.ai") {
+            if m.contains("glm-5.3") || m.contains("glm-5.4")
+                || m.contains("glm-5-3") || m.contains("glm-5-4") {
+                return .reasoningEffortLow
+            }
+            if m == "glm-4-flash" || m == "glm-4-air" || m == "glm-4-plus" {
+                return .none
+            }
+            return .thinkingDisabled
+        }
+
+        if preset == .kimi || lowerBase.contains("moonshot.cn") || lowerBase.contains("moonshot.ai") || lowerBase.contains("kimi.com") {
+            if m.contains("kimi-k3") {
+                return .reasoningEffortLow
+            }
+            if m.contains("kimi-k2") {
+                return .thinkingDisabled
+            }
+            return .none
+        }
+
+        if preset == .siliconflow || lowerBase.contains("siliconflow.cn") || lowerBase.contains("siliconflow.com") {
+            if m.contains("qwen2.5") || m.contains("qwen2-") || m.contains("llama-3") {
+                return .none
+            }
+            if m.contains("deepseek") || m.contains("qwen3")
+                || m.contains("glm-4.5") || m.contains("glm-4.7") {
+                return .enableThinkingFalse
+            }
+            return .none
+        }
+
+        if preset == .openai || lowerBase.contains("api.openai.com") {
+            if m.hasPrefix("gpt-5") || m.contains("/gpt-5") {
+                return .reasoningEffortNone
+            }
+            if m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4") {
+                return .reasoningEffortLow
+            }
+            return .none
+        }
+
+        if preset == .gemini || lowerBase.contains("generativelanguage.googleapis.com") {
+            if m.contains("gemini-2.5") && !m.contains("pro") {
+                return .reasoningEffortNone
+            }
+            if m.contains("gemini-3") || m.contains("gemini-2.5-pro")
+                || m.contains("gemini-flash") || m.contains("gemini-pro") {
+                return .reasoningEffortLow
+            }
+            return .none
+        }
+
+        if preset == .xai || lowerBase.contains("api.x.ai") {
+            if m.contains("non-reasoning") {
+                return .none
+            }
+            if m.contains("grok-4") || m.contains("grok-3-mini") {
+                return .reasoningEffortLow
+            }
+            return .none
+        }
+
+        if preset == .groq || lowerBase.contains("api.groq.com") {
+            if m.contains("qwen3") || m.contains("qwen/qwen3") {
+                return .reasoningEffortNone
+            }
+            return .none
+        }
+
+        if preset == .openrouter || lowerBase.contains("openrouter.ai") {
+            if m.contains("non-reasoning") || m.contains("gpt-4o") || m.contains("gpt-4.1")
+                || m.contains("qwen2.5") || m.contains("llama-3") {
+                return .none
+            }
+            if m.contains("gemini-3") || m.contains("gemini-2.5-pro")
+                || m.contains("glm-5.3") || m.contains("glm-5.4")
+                || m.contains("kimi-k3") || m.contains("grok-4")
+                || m.contains("grok-3-mini") || m.contains("o1")
+                || m.contains("o3") || m.contains("o4") {
+                return .reasoningEffortLow
+            }
+            if m.contains("gemini-2.5") || m.contains("deepseek") || m.contains("gpt-5")
+                || m.contains("qwen3") || m.contains("glm-4.5")
+                || m.contains("glm-4.7") || m.contains("kimi-k2") {
+                return .reasoningEffortNone
+            }
+            return .none
+        }
+
+        // Custom / third-party relays
+        if m.isEmpty || m.contains("non-reasoning") || m.contains("gpt-4o") || m.contains("gpt-4.1")
+            || m.contains("qwen2.5") || m.contains("llama-3") {
+            return .none
+        }
+        if m.contains("deepseek-flash") || m.contains("deepseek-v4")
+            || m.contains("deepseek-v3") || m.contains("deepseek-chat") {
+            return .thinkingDisabled
+        }
+        if m.contains("gemini-2.5") && !m.contains("pro") {
+            return .reasoningEffortNone
+        }
+        if m.contains("gemini-3") || m.contains("gemini-2.5-pro")
+            || m.contains("glm-5.3") || m.contains("glm-5.4")
+            || m.contains("kimi-k3") || m.contains("grok-4")
+            || m.contains("grok-3-mini") || m.hasPrefix("o1")
+            || m.hasPrefix("o3") || m.hasPrefix("o4") {
+            return .reasoningEffortLow
+        }
+        if m.contains("gpt-5") || m.contains("qwen3") {
+            return .reasoningEffortNone
+        }
+        if m.contains("glm-4.5") || m.contains("glm-4.7") || m.contains("kimi-k2") {
+            return .thinkingDisabled
+        }
+        return .none
     }
 }
 
@@ -639,7 +852,7 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .zhipu: return "glm-5.3-flash"
         case .kimi: return "kimi-k3.1-pro"
         case .siliconflow: return "deepseek-ai/DeepSeek-V4-Flash"
-        case .openai: return "gpt-5.6-luna"
+        case .openai: return "gpt-5.4-mini"
         case .gemini: return "gemini-3.8-flash"
         case .claude: return "claude-haiku-5-5"
         case .xai: return "grok-4.7"
@@ -650,6 +863,10 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     public var defaultThinkingMode: LLMThinkingMode {
+        .auto
+    }
+
+    public var legacyV2DefaultThinkingMode: LLMThinkingMode {
         switch self {
         case .bailian, .volcArk, .gemini: return .reasoningEffortNone
         case .zhipu: return .thinkingDisabled
@@ -747,7 +964,7 @@ public struct LLMConfig: Codable, Equatable, Sendable {
         baseURL: String = LLMPreset.bailian.defaultBaseURL,
         apiKey: String = "",
         model: String = LLMPreset.bailian.defaultModel,
-        thinkingMode: LLMThinkingMode = .reasoningEffortNone,
+        thinkingMode: LLMThinkingMode = .auto,
         timeoutSeconds: Double = 6.0,
         systemPrompt: String = LLMConfig.defaultSystemPrompt
     ) {
@@ -1059,6 +1276,10 @@ public struct LLMProfile: Codable, Equatable, Identifiable, Sendable {
         model.isEmpty ? "未填模型" : model
     }
 
+    public var resolvedThinkingStrategy: LLMThinkingStrategy {
+        thinkingMode.resolvedStrategy(preset: preset, model: model, baseURL: baseURL)
+    }
+
     public static func bailianDefault(name: String = "百炼 Qwen3.8-Flash") -> LLMProfile {
         LLMProfile(
             name: name,
@@ -1066,7 +1287,7 @@ public struct LLMProfile: Codable, Equatable, Identifiable, Sendable {
             preset: .bailian,
             baseURL: LLMPreset.bailian.defaultBaseURL,
             model: LLMPreset.bailian.defaultModel,
-            thinkingMode: .reasoningEffortNone,
+            thinkingMode: .auto,
             timeoutSeconds: 6.0
         )
     }
@@ -1078,7 +1299,7 @@ public struct LLMProfile: Codable, Equatable, Identifiable, Sendable {
             preset: .volcArk,
             baseURL: LLMPreset.volcArk.defaultBaseURL,
             model: LLMPreset.volcArk.defaultModel,
-            thinkingMode: .reasoningEffortNone,
+            thinkingMode: .auto,
             timeoutSeconds: 6.0
         )
     }
@@ -1090,7 +1311,7 @@ public struct LLMProfile: Codable, Equatable, Identifiable, Sendable {
             preset: .custom,
             baseURL: "",
             model: "",
-            thinkingMode: .none,
+            thinkingMode: .auto,
             timeoutSeconds: 6.0
         )
     }
@@ -1128,7 +1349,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var dictionary: DictionaryConfig
 
     public init(
-        version: Int = 2,
+        version: Int = 3,
         hasCompletedOnboarding: Bool = false,
         trigger: TriggerConfig = TriggerConfig(),
         behavior: BehaviorConfig = BehaviorConfig(),
@@ -1200,6 +1421,13 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
         if var pipeline = try container.decodeIfPresent(LLMPipelineConfig.self, forKey: .llmPipeline) {
             pipeline.systemPrompt = LLMConfig.migratingLegacyDefaultPrompt(pipeline.systemPrompt)
+            if decodedVersion < 3 {
+                for i in pipeline.profiles.indices {
+                    if pipeline.profiles[i].thinkingMode == pipeline.profiles[i].preset.legacyV2DefaultThinkingMode {
+                        pipeline.profiles[i].thinkingMode = .auto
+                    }
+                }
+            }
             self.llmPipeline = pipeline
         } else if let legacyLLM = try container.decodeIfPresent(LLMConfig.self, forKey: .llm) {
             let migratedName: String
@@ -1209,6 +1437,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
             case .custom: migratedName = legacyLLM.model.isEmpty ? "自定义模型" : legacyLLM.model
             default: migratedName = legacyLLM.model.isEmpty ? legacyLLM.preset.shortBadge : "\(legacyLLM.preset.shortBadge) \(legacyLLM.model)"
             }
+            let migratedThinkingMode = (decodedVersion < 3 && legacyLLM.thinkingMode == legacyLLM.preset.legacyV2DefaultThinkingMode)
+                ? .auto
+                : legacyLLM.thinkingMode
             self.llmPipeline = LLMPipelineConfig(
                 enabled: legacyLLM.enabled,
                 systemPrompt: LLMConfig.migratingLegacyDefaultPrompt(legacyLLM.systemPrompt),
@@ -1220,7 +1451,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                         baseURL: legacyLLM.baseURL,
                         apiKey: legacyLLM.apiKey,
                         model: legacyLLM.model,
-                        thinkingMode: legacyLLM.thinkingMode,
+                        thinkingMode: migratedThinkingMode,
                         timeoutSeconds: legacyLLM.timeoutSeconds
                     )
                 ]
@@ -1229,14 +1460,14 @@ public struct AppConfig: Codable, Equatable, Sendable {
             self.llmPipeline = LLMPipelineConfig()
         }
 
-        self.version = max(2, decodedVersion)
+        self.version = max(3, decodedVersion)
         let decodedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)
         self.hasCompletedOnboarding = decodedOnboarding ?? self.asrProfiles.contains { $0.enabled && $0.hasValidCredentials }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(2, forKey: .version)
+        try container.encode(3, forKey: .version)
         try container.encode(hasCompletedOnboarding, forKey: .hasCompletedOnboarding)
         try container.encode(trigger, forKey: .trigger)
         try container.encode(behavior, forKey: .behavior)

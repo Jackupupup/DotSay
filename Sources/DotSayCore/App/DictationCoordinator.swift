@@ -519,9 +519,11 @@ public final class DictationCoordinator: ObservableObject {
                 return
             }
 
+            let asrElapsed = Date().timeIntervalSince(stopTimestamp)
             var finalText = asrResult.text
             var usedFallback = asrResult.didFallback
             var usedLLMProviderName: String?
+            var llmElapsed: Double?
             var warningMessage: String?
 
             if cfg.llmPipeline.enabled && cfg.llmPipeline.hasEffectivePrompt {
@@ -529,6 +531,7 @@ public final class DictationCoordinator: ObservableObject {
                 if hasLLM {
                     self.statusText = "AI 润色中"
                     self.hudController.showProcessing(stage: "AI 润色中")
+                    let llmStart = Date()
                     let llmResult = await LLMCorrector.correctWithFailover(
                         text: asrResult.text,
                         pipeline: cfg.llmPipeline,
@@ -540,6 +543,7 @@ public final class DictationCoordinator: ObservableObject {
                             }
                         }
                     )
+                    llmElapsed = Date().timeIntervalSince(llmStart)
                     if llmResult.allFailed {
                         warningMessage = "AI 失败，已输出原文"
                     } else {
@@ -562,6 +566,15 @@ public final class DictationCoordinator: ObservableObject {
             self.hasRetryableFailedAudio = false
 
             let elapsed = Date().timeIntervalSince(stopTimestamp)
+            let llmTimingLabel = llmElapsed.map { String(format: "%.2fs", $0) } ?? "skipped"
+            NSLog(
+                "[DotSay] Pipeline completed: total=%.2fs, asr=%.2fs, llm=%@, asrModel=%@, llmModel=%@",
+                elapsed,
+                asrElapsed,
+                llmTimingLabel,
+                asrResult.providerName,
+                usedLLMProviderName ?? "none"
+            )
             let shouldCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput
                 && !AXTextReader.hasFocusedEditableInput()
 
@@ -584,6 +597,8 @@ public final class DictationCoordinator: ObservableObject {
                     finalText: finalText,
                     rawASRText: asrResult.text,
                     elapsedSeconds: elapsed,
+                    asrElapsedSeconds: asrElapsed,
+                    llmElapsedSeconds: llmElapsed,
                     appName: capturedContext?.appName,
                     asrModelName: asrResult.providerName,
                     llmModelName: usedLLMProviderName,
