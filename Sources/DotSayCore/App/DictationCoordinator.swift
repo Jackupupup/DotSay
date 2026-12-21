@@ -563,12 +563,11 @@ public final class DictationCoordinator: ObservableObject {
                 if shouldCopyOnly {
                     SmartPaster.copyOnly(finalText)
                 } else {
-                    let isTerminal = AXTextReader.isTerminalBundleID(
-                        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                    let textToPaste = SmartPaster.pasteSanitized(
+                        finalText,
+                        restoreDelayMs: cfg.behavior.pasteRestoreDelayMs
                     )
-                    let textToPaste = SmartPaster.sanitizeForPaste(finalText, isTerminal: isTerminal)
-                    SmartPaster.paste(textToPaste, restoreDelayMs: cfg.behavior.pasteRestoreDelayMs)
-                    if cfg.dictionary.autoLearnEnabled {
+                    if cfg.dictionary.autoLearnEnabled && !textToPaste.isEmpty {
                         self.editLearner.beginObservation(pastedText: textToPaste) { [weak self] source, target in
                             guard let self = self else { return }
                             self.recordLearnedReplacement(source: source, target: target)
@@ -720,9 +719,7 @@ public final class DictationCoordinator: ObservableObject {
     }
 
     private func activeHotwords(from cfg: AppConfig) -> [String] {
-        cfg.dictionary.rules
-            .filter { $0.enabled }
-            .map { $0.target }
+        cfg.dictionary.asrHotwords
     }
 
     private func refreshIdleState() {

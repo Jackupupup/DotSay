@@ -96,6 +96,75 @@ public enum AXTextReader {
         return terminalHints.contains(where: { lower.contains($0) })
     }
 
+    public static func isTerminalApp(bundleID: String?, appName: String?) -> Bool {
+        if isTerminalBundleID(bundleID) {
+            return true
+        }
+        let lowerName = appName?.lowercased() ?? ""
+        guard !lowerName.isEmpty else { return false }
+        let nameHints = [
+            "terminal", "iterm", "warp", "ghostty", "alacritty",
+            "kitty", "wezterm", "hyper", "tabby", "termius", "securecrt", "终端"
+        ]
+        return nameHints.contains(where: { lowerName.contains($0) })
+    }
+
+    /// Detects integrated terminal panes (e.g. VS Code / Cursor xterm.js) from AX metadata without matching normal code filenames.
+    public static func isTerminalElementMetadata(
+        description: String?,
+        title: String?,
+        domClasses: [String] = []
+    ) -> Bool {
+        if domClasses.contains(where: { $0.lowercased().contains("xterm") }) {
+            return true
+        }
+        for raw in [description, title] {
+            guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !text.isEmpty else { continue }
+            if text.contains("xterm") {
+                return true
+            }
+            if text == "terminal" || text == "终端"
+                || text.hasPrefix("terminal ") || text.hasPrefix("terminal,") || text.hasPrefix("terminal:")
+                || text.hasPrefix("终端 ") || text.hasPrefix("终端,") || text.hasPrefix("终端：") {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func isFocusedElementTerminal(for pid: pid_t?) -> Bool {
+        guard PermissionManager.accessibilityGranted,
+              let focused = focusedElement(for: pid) else {
+            return false
+        }
+        var current: AXUIElement? = focused
+        for _ in 0..<3 {
+            guard let el = current else { break }
+            var descRef: CFTypeRef?
+            let desc = (AXUIElementCopyAttributeValue(el, kAXDescriptionAttribute as CFString, &descRef) == .success)
+                ? (descRef as? String) : nil
+            var titleRef: CFTypeRef?
+            let title = (AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &titleRef) == .success)
+                ? (titleRef as? String) : nil
+            var domRef: CFTypeRef?
+            let domClasses = (AXUIElementCopyAttributeValue(el, "AXDOMClassList" as CFString, &domRef) == .success)
+                ? (domRef as? [String] ?? []) : []
+            if isTerminalElementMetadata(description: desc, title: title, domClasses: domClasses) {
+                return true
+            }
+            current = copyAXElement(from: el, attribute: kAXParentAttribute as CFString)
+        }
+        return false
+    }
+
+    public static func isTerminalTarget(bundleID: String?, appName: String?, pid: pid_t?) -> Bool {
+        if isTerminalApp(bundleID: bundleID, appName: appName) {
+            return true
+        }
+        return isFocusedElementTerminal(for: pid)
+    }
+
     /// Walks up parent elements when Chromium/Electron focuses an inner text leaf or wrapper node.
     public static func resolveEditableContainer(from element: AXUIElement) -> AXUIElement {
         let preferredRoles: Set<String> = [

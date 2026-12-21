@@ -255,19 +255,40 @@ public final class PostPasteEditLearner {
         suffixAnchor = ""
     }
 
+    /// Skips auto-learning in password managers, terminals, and sensitive windows/documents (e.g. `.env`, `.key`).
+    public nonisolated static func shouldSkipObservation(
+        bundleID: String?,
+        appName: String?,
+        windowTitle: String?
+    ) -> Bool {
+        ActiveContextReader.isSensitiveContextApp(bundleID: bundleID, appName: appName)
+            || ActiveContextReader.isSensitiveWindowOrDocument(windowTitle)
+    }
+
     /// Performs one final AX read and finalizes any pending edit before the next dictation starts.
     public func flushAndCancel() {
         guard observationStartedAt != nil else {
             cancel()
             return
         }
-        if let element = targetElement,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
-           let currentValue = AXTextReader.readText(of: element),
-           let editedRegion = extractRegion(from: currentValue) {
-            let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && (placeholderText == nil || trimmed != placeholderText) {
-                lastNonEmptyEditedRegion = editedRegion
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           frontApp.processIdentifier == targetPID {
+            if Self.shouldSkipObservation(
+                bundleID: frontApp.bundleIdentifier,
+                appName: frontApp.localizedName,
+                windowTitle: AXTextReader.focusedWindowTitle(for: targetPID)
+            ) {
+                cancel()
+                return
+            }
+            if let element = targetElement,
+               !AXTextReader.isSecureTextField(element),
+               let currentValue = AXTextReader.readText(of: element),
+               let editedRegion = extractRegion(from: currentValue) {
+                let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && (placeholderText == nil || trimmed != placeholderText) {
+                    lastNonEmptyEditedRegion = editedRegion
+                }
             }
         }
         finalizeFromLastNonEmpty()
@@ -279,7 +300,16 @@ public final class PostPasteEditLearner {
         let trimmedPaste = pastedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedPaste.count >= 2, trimmedPaste.count <= 200 else { return }
 
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return }
+        let pid = frontApp.processIdentifier
+        if Self.shouldSkipObservation(
+            bundleID: frontApp.bundleIdentifier,
+            appName: frontApp.localizedName,
+            windowTitle: AXTextReader.focusedWindowTitle(for: pid)
+        ) {
+            Self.logger.debug("Skipped sensitive app/window observation (pid=\(pid, privacy: .public))")
+            return
+        }
         AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: pid)
 
         startTask = Task { @MainActor [weak self] in
@@ -287,8 +317,17 @@ public final class PostPasteEditLearner {
             for (attempt, delayNs) in retryDelaysNs.enumerated() {
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard let self = self, !Task.isCancelled else { return }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                guard let currentFront = NSWorkspace.shared.frontmostApplication,
+                      currentFront.processIdentifier == pid else {
                     Self.logger.debug("Aborted: frontmost app changed (pid=\(pid, privacy: .public))")
+                    return
+                }
+                if Self.shouldSkipObservation(
+                    bundleID: currentFront.bundleIdentifier,
+                    appName: currentFront.localizedName,
+                    windowTitle: AXTextReader.focusedWindowTitle(for: pid)
+                ) {
+                    Self.logger.debug("Skipped sensitive window observation (pid=\(pid, privacy: .public))")
                     return
                 }
                 AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: pid)
@@ -398,9 +437,23 @@ public final class PostPasteEditLearner {
             return
         }
 
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
-              let element = targetElement,
-              let currentValue = AXTextReader.readText(of: element) else {
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.processIdentifier == targetPID,
+              let element = targetElement else {
+            finalizeFromLastNonEmpty()
+            return
+        }
+
+        if Self.shouldSkipObservation(
+            bundleID: frontApp.bundleIdentifier,
+            appName: frontApp.localizedName,
+            windowTitle: AXTextReader.focusedWindowTitle(for: targetPID)
+        ) || AXTextReader.isSecureTextField(element) {
+            cancel()
+            return
+        }
+
+        guard let currentValue = AXTextReader.readText(of: element) else {
             finalizeFromLastNonEmpty()
             return
         }

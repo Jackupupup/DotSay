@@ -442,14 +442,34 @@ public struct WordReplacementRule: Codable, Equatable, Identifiable, Sendable {
 
 public struct DictionaryConfig: Codable, Equatable, Sendable {
     public var autoLearnEnabled: Bool
+    public var sendHotwordsToASR: Bool
     public var rules: [WordReplacementRule]
 
     public init(
         autoLearnEnabled: Bool = true,
+        sendHotwordsToASR: Bool = false,
         rules: [WordReplacementRule] = []
     ) {
         self.autoLearnEnabled = autoLearnEnabled
+        self.sendHotwordsToASR = sendHotwordsToASR
         self.rules = rules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case autoLearnEnabled, sendHotwordsToASR, rules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.autoLearnEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLearnEnabled) ?? true
+        self.sendHotwordsToASR = try c.decodeIfPresent(Bool.self, forKey: .sendHotwordsToASR) ?? false
+        self.rules = try c.decodeIfPresent([WordReplacementRule].self, forKey: .rules) ?? []
+    }
+
+    /// Returns enabled dictionary target words for cloud ASR hotword boosting only when explicitly opted in.
+    public var asrHotwords: [String] {
+        guard sendHotwordsToASR else { return [] }
+        return rules.filter(\.enabled).map(\.target)
     }
 }
 

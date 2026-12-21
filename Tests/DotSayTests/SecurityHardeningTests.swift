@@ -123,5 +123,73 @@ struct SecurityHardeningTests {
         #expect(AXTextReader.isTerminalBundleID("com.apple.Terminal") == true)
         #expect(AXTextReader.isTerminalBundleID("com.mitchellh.ghostty") == true)
         #expect(AXTextReader.isTerminalBundleID("com.apple.Notes") == false)
+
+        #expect(AXTextReader.isTerminalApp(bundleID: "com.example.custom", appName: "终端") == true)
+        #expect(AXTextReader.isTerminalApp(bundleID: "com.todesktop.230313mzl4w4u92", appName: "Cursor") == false)
+
+        #expect(AXTextReader.isTerminalElementMetadata(description: "Terminal 1, zsh", title: nil) == true)
+        #expect(AXTextReader.isTerminalElementMetadata(description: "终端 1", title: nil) == true)
+        #expect(AXTextReader.isTerminalElementMetadata(description: nil, title: nil, domClasses: ["xterm-helper-textarea"]) == true)
+        #expect(AXTextReader.isTerminalElementMetadata(description: "terminal.swift", title: "terminal.swift") == false)
+        #expect(AXTextReader.isTerminalElementMetadata(description: "Editor content", title: "SmartTerminal.swift") == false)
+    }
+
+    @Test func dictionaryHotwordsDefaultOffAndRequireExplicitOptIn() throws {
+        let fresh = DictionaryConfig(rules: [
+            WordReplacementRule(source: "dsay", target: "DotSay", enabled: true),
+            WordReplacementRule(source: "disabled", target: "Secret", enabled: false)
+        ])
+        #expect(fresh.sendHotwordsToASR == false)
+        #expect(fresh.asrHotwords.isEmpty)
+
+        // Legacy JSON missing sendHotwordsToASR must decode as false
+        let legacyJSON = """
+        {
+          "autoLearnEnabled": true,
+          "rules": [
+            {"id":"11111111-1111-1111-1111-111111111111","source":"dsay","target":"DotSay","enabled":true,"autoLearned":false}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(DictionaryConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.sendHotwordsToASR == false)
+        #expect(decoded.asrHotwords.isEmpty)
+
+        var optedIn = fresh
+        optedIn.sendHotwordsToASR = true
+        #expect(optedIn.asrHotwords == ["DotSay"])
+
+        let encoded = try JSONEncoder().encode(optedIn)
+        let roundTripped = try JSONDecoder().decode(DictionaryConfig.self, from: encoded)
+        #expect(roundTripped.sendHotwordsToASR == true)
+        #expect(roundTripped.asrHotwords == ["DotSay"])
+    }
+
+    @Test func postPasteEditLearnerSkipsSensitiveAppsAndWindows() {
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.agilebits.onepassword7",
+            appName: "1Password",
+            windowTitle: "Vault"
+        ) == true)
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.apple.Terminal",
+            appName: "Terminal",
+            windowTitle: "zsh"
+        ) == true)
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.todesktop.230313mzl4w4u92",
+            appName: "Cursor",
+            windowTitle: ".env.production — DotSay"
+        ) == true)
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.todesktop.230313mzl4w4u92",
+            appName: "Cursor",
+            windowTitle: "server.pem — DotSay"
+        ) == true)
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.todesktop.230313mzl4w4u92",
+            appName: "Cursor",
+            windowTitle: "README.md — DotSay"
+        ) == false)
     }
 }

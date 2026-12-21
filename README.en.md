@@ -39,7 +39,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
 - **Minimal Floating Capsule**
   Displays live text and status while you speak; one-click retry or re-transcribe for your last recording from the menu bar; automatically copies to the clipboard when no text field is active (configurable).
 - **Auto-Learn Personal Dictionary**
-  Automatically learns from corrections you type right after dictation, with one-click undo and fully local replacement.
+  Automatically learns from corrections you type right after dictation (automatically skipping password fields, password managers, terminals, and sensitive windows like `.env`), with one-click undo; word replacement stays strictly local by default, with an optional opt-in toggle in **Settings → Dictionary** to send hotwords to Volcengine Doubao ASR.
 - **Thoughtful Everyday Polish**
   - Searchable local history with original-vs-polished diff view and one-click copy.
   - Built-in sound presets with independent start/stop chimes and volume control.
@@ -67,7 +67,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
 
 ## Data & Privacy
 
-All settings, API keys, and dictation history are stored strictly locally on your Mac (`~/Library/Application Support/DotSay/`, `0600` permissions). Audio and text are sent **only** over TLS (`https://` / `wss://`) to the cloud API endpoints you explicitly configure and enable. Optional Smart Context (active app name and cursor context) is **disabled by default**, and when enabled in **Settings → General**, automatically skips password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
+All settings, API keys, and dictation history are stored strictly locally on your Mac (`~/Library/Application Support/DotSay/`, `0600` permissions). Audio and text are sent **only** over TLS (`https://` / `wss://`) to the cloud API endpoints you explicitly configure and enable. Optional Smart Context (active app name and cursor context) and Doubao cloud hotword upload are both **disabled by default**; Smart Context and post-paste auto-learning automatically skip password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
 
 ---
 

@@ -13,3 +13,4 @@ build/
 *.key
 *.p12
 config.json
+history.json

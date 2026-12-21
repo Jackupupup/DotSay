@@ -217,7 +217,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let delayMs = configStore.config.behavior.pasteRestoreDelayMs
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 60_000_000)
-            SmartPaster.paste(text, restoreDelayMs: delayMs)
+            _ = SmartPaster.pasteSanitized(text, restoreDelayMs: delayMs)
         }
     }
 

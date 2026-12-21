@@ -23,6 +23,7 @@ rm -rf "$STAGE_DIR" "$DMG_PATH"
 mkdir -p "$STAGE_DIR"
 
 cp -R "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
+strip -S -x "$STAGE_DIR/$APP_NAME.app/Contents/MacOS/$APP_NAME"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."

@@ -50,6 +50,21 @@ public enum SmartPaster {
     }
 
     @MainActor
+    @discardableResult
+    public static func pasteSanitized(_ text: String, restoreDelayMs: Int = 200) -> String {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let isTerminal = AXTextReader.isTerminalTarget(
+            bundleID: frontApp?.bundleIdentifier,
+            appName: frontApp?.localizedName,
+            pid: frontApp?.processIdentifier
+        )
+        let sanitized = sanitizeForPaste(text, isTerminal: isTerminal)
+        guard !sanitized.isEmpty else { return "" }
+        paste(sanitized, restoreDelayMs: restoreDelayMs)
+        return sanitized
+    }
+
+    @MainActor
     public static func paste(_ text: String, restoreDelayMs: Int = 200) {
         let pasteboard = NSPasteboard.general
         let savedItems = snapshot(pasteboard)

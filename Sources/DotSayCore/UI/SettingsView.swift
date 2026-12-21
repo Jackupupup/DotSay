@@ -892,14 +892,27 @@ public struct SettingsView: View {
     private var dictionaryTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Toggle("键盘改词后自动收录", isOn: binding(\.dictionary.autoLearnEnabled))
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Toggle("键盘改词后自动收录", isOn: binding(\.dictionary.autoLearnEnabled))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        Spacer()
+                        Text(store.config.dictionary.sendHotwordsToASR ? "本地替换 + 豆包热词" : "仅本地生效")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+
+                    Toggle("将词典作为热词发往豆包云端", isOn: binding(\.dictionary.sendHotwordsToASR))
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                    Spacer()
-                    Text("本地词替换")
+
+                    Text("词替换默认仅在本地生效；自动收录会自动跳过密码框、密码管理器、终端及 .env 等敏感窗口。开启云端热词后，使用豆包语音识别时会将最多 50 条已启用的目标词发往火山引擎以提升专有名词识别率。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
