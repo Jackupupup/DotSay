@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Optional environment variables:
-#   APP_VERSION            DMG filename version (default: 0.1.3)
+#   APP_VERSION            DMG filename version (default: 0.1.4)
 #   BUNDLE_ID              Override bundle identifier (default: com.dotsay.app)
 #   DEVELOPER_ID_IDENTITY  Developer ID Application signing identity (alias: SIGN_IDENTITY)
 #   NOTARY_PROFILE         xcrun notarytool keychain profile name for DMG notarization & stapling
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 APP_NAME="DotSay"
-APP_VERSION="${APP_VERSION:-0.1.3}"
+APP_VERSION="${APP_VERSION:-0.1.4}"
 BUNDLE_ID="${BUNDLE_ID:-com.dotsay.app}"
 BUILD_DIR="$PROJECT_DIR/build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
