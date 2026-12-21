@@ -1069,7 +1069,8 @@ public struct LLMProfileEditorSheet: View {
         editor.testResult = ""
         var profile = editor.draft
         profile.preset = editor.selectedPreset
-        let prompt = systemPrompt
+        let trimmedPrompt = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = trimmedPrompt.isEmpty ? LLMConfig.defaultSystemPrompt : trimmedPrompt
         let start = Date()
         Task {
             do {

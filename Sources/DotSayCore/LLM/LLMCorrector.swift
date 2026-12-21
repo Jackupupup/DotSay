@@ -195,7 +195,7 @@ public final class LLMCorrector {
             return try await corrector.correct(text: input, profile: profile, systemPrompt: prompt)
         }
     ) async -> LLMCorrectionResult {
-        guard pipeline.enabled else {
+        guard pipeline.enabled, pipeline.hasEffectivePrompt else {
             return LLMCorrectionResult(text: text, providerName: nil, didFallback: false, allFailed: false)
         }
 
@@ -206,6 +206,7 @@ public final class LLMCorrector {
 
         let userMessage = context?.formatUserMessage(for: text) ?? text
         let effectivePrompt = effectiveSystemPrompt(basePrompt: pipeline.systemPrompt, context: context)
+        let shouldGuardOverDeletion = LLMConfig.isBuiltInConservativePrompt(pipeline.systemPrompt)
         for (index, profile) in candidates.enumerated() {
             if index > 0 {
                 onSwitchingProvider?(profile.name)
@@ -215,7 +216,9 @@ public final class LLMCorrector {
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     let contextSafe = sanitizeContextLeak(output: trimmed, rawText: text, context: context)
-                    let safeOutput = sanitizeOverDeletion(output: contextSafe, rawText: text)
+                    let safeOutput = shouldGuardOverDeletion
+                        ? sanitizeOverDeletion(output: contextSafe, rawText: text)
+                        : contextSafe
                     return LLMCorrectionResult(
                         text: safeOutput,
                         providerName: profile.name,

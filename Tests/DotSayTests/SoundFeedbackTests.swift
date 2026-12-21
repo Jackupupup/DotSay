@@ -111,4 +111,20 @@ struct SoundFeedbackTests {
             #expect(rms >= 0.16 && rms <= 0.27, "\(preset.rawValue) RMS \(rms) out of normalized range [0.16, 0.27]")
         }
     }
+
+    @Test("Start and stop sound picker lists place defaults first and include every preset")
+    func pickerListsPlaceDefaultsFirst() {
+        let allSet = Set(SoundEffectPreset.allCases)
+        #expect(SoundEffectPreset.startSoundOptions.first == BehaviorConfig().startSound)
+        #expect(SoundEffectPreset.startSoundOptions.first == .marimba)
+        #expect(SoundEffectPreset.startSoundOptions.last == SoundEffectPreset.none)
+        #expect(Set(SoundEffectPreset.startSoundOptions) == allSet)
+        #expect(SoundEffectPreset.startSoundOptions.count == SoundEffectPreset.allCases.count)
+
+        #expect(SoundEffectPreset.stopSoundOptions.first == BehaviorConfig().stopSound)
+        #expect(SoundEffectPreset.stopSoundOptions.first == .systemPop)
+        #expect(SoundEffectPreset.stopSoundOptions.last == SoundEffectPreset.none)
+        #expect(Set(SoundEffectPreset.stopSoundOptions) == allSet)
+        #expect(SoundEffectPreset.stopSoundOptions.count == SoundEffectPreset.allCases.count)
+    }
 }

@@ -258,26 +258,39 @@ public struct SettingsView: View {
 
     private var modelsTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 asrSection
+                Divider()
                 llmSection
-                promptSection
             }
             .padding(18)
         }
     }
 
+    private func sectionRoleBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.secondary.opacity(0.12))
+            )
+    }
+
     private var asrSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("听写模型（语音转文字）")
-                        .font(.headline)
-                    if store.config.asrProfiles.count > 1 {
-                        Text("按从上到下顺序调用，失败自动顺延")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("听写模型（语音转文字）")
+                            .font(.headline)
+                        sectionRoleBadge("必选")
                     }
+                    Text(store.config.asrProfiles.count > 1 ? "按从上到下顺序调用，失败自动顺延" : "将语音转为文字，至少启用一个有效模型")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
@@ -357,123 +370,192 @@ public struct SettingsView: View {
         }
     }
 
+    private var llmSectionSubtitle: String {
+        if !store.config.llmPipeline.hasEffectivePrompt {
+            return "提示词为空，当前直接输出原始听写文本，不调用 AI 修改"
+        }
+        if !store.config.llmPipeline.enabled {
+            return "已关闭，当前直接输出原始听写文本"
+        }
+        if store.config.llmPipeline.profiles.count > 1 {
+            return "按从上到下顺序调用，失败自动保留原文"
+        }
+        return "将按下方提示词处理听写结果，失败自动保留原文"
+    }
+
     private var llmSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        let hasPrompt = store.config.llmPipeline.hasEffectivePrompt
+        let isAIActive = store.config.llmPipeline.enabled && hasPrompt
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("AI 处理模型（纠错润色）")
+                    HStack(spacing: 6) {
+                        Text("AI 处理模型")
                             .font(.headline)
-                        Toggle("", isOn: binding(\.llmPipeline.enabled))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        sectionRoleBadge("可选")
                     }
-                    if store.config.llmPipeline.profiles.count > 1 {
-                        Text("按从上到下顺序调用，失败自动保留原文")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(llmSectionSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button {
-                    vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
-                } label: {
-                    Label("添加 AI 模型", systemImage: "plus")
+                HStack(spacing: 10) {
+                    Button {
+                        vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
+                    } label: {
+                        Label("添加 AI 模型", systemImage: "plus")
+                    }
+                    .controlSize(.small)
+
+                    Toggle("", isOn: Binding(
+                        get: { store.config.llmPipeline.enabled && store.config.llmPipeline.hasEffectivePrompt },
+                        set: { newValue in
+                            store.update { $0.llmPipeline.enabled = newValue }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!hasPrompt)
+                    .help(hasPrompt ? "开启或关闭 AI 后处理" : "提示词为空时自动停用 AI 处理，填写提示词后可开启")
                 }
-                .controlSize(.small)
             }
 
-            if store.config.llmPipeline.profiles.isEmpty {
-                emptyCard(text: "尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
-            } else {
-                let isReorderable = store.config.llmPipeline.profiles.count > 1
-                VStack(spacing: 8) {
-                    ForEach(store.config.llmPipeline.profiles) { profile in
-                        let card = modelRowCard(
-                            vendorBadge: profile.preset.shortBadge,
-                            name: profile.name,
-                            subtitle: profile.summarySubtitle,
-                            enabled: profile.enabled,
-                            ready: profile.hasValidCredentials,
-                            isReorderable: isReorderable,
-                            isDragging: vm.draggingLLMID == profile.id,
-                            onToggle: { isOn in
-                                store.update { cfg in
-                                    if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
-                                        cfg.llmPipeline.profiles[idx].enabled = isOn
-                                    }
-                                }
-                            },
-                            onEdit: {
-                                vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
-                            },
-                            onDelete: {
-                                store.update { cfg in
-                                    cfg.llmPipeline.profiles.removeAll { $0.id == profile.id }
-                                }
-                            }
-                        )
-                        if isReorderable {
-                            card
-                                .onDrag {
-                                    vm.draggingLLMID = profile.id
-                                    return NSItemProvider(object: profile.id.uuidString as NSString)
-                                }
-                                .onDrop(
-                                    of: [.text],
-                                    delegate: ModelReorderDropDelegate(
-                                        targetID: profile.id,
-                                        getDraggingID: { vm.draggingLLMID },
-                                        clearDragging: { vm.clearDragging() },
-                                        move: { fromID, toID in
-                                            store.update { cfg in
-                                                guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
-                                                      let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
-                                                      fromIndex != toIndex else { return }
-                                                cfg.llmPipeline.profiles.move(
-                                                    fromOffsets: IndexSet(integer: fromIndex),
-                                                    toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
-                                                )
+            VStack(alignment: .leading, spacing: 12) {
+                Group {
+                    if store.config.llmPipeline.profiles.isEmpty {
+                        emptyCard(text: "尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
+                    } else {
+                        let isReorderable = store.config.llmPipeline.profiles.count > 1
+                        VStack(spacing: 8) {
+                            ForEach(store.config.llmPipeline.profiles) { profile in
+                                let card = modelRowCard(
+                                    vendorBadge: profile.preset.shortBadge,
+                                    name: profile.name,
+                                    subtitle: profile.summarySubtitle,
+                                    enabled: profile.enabled,
+                                    ready: profile.hasValidCredentials,
+                                    isReorderable: isReorderable,
+                                    isDragging: vm.draggingLLMID == profile.id,
+                                    onToggle: { isOn in
+                                        store.update { cfg in
+                                            if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
+                                                cfg.llmPipeline.profiles[idx].enabled = isOn
                                             }
                                         }
-                                    )
+                                    },
+                                    onEdit: {
+                                        vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
+                                    },
+                                    onDelete: {
+                                        store.update { cfg in
+                                            cfg.llmPipeline.profiles.removeAll { $0.id == profile.id }
+                                        }
+                                    }
                                 )
-                        } else {
-                            card
+                                if isReorderable {
+                                    card
+                                        .onDrag {
+                                            vm.draggingLLMID = profile.id
+                                            return NSItemProvider(object: profile.id.uuidString as NSString)
+                                        }
+                                        .onDrop(
+                                            of: [.text],
+                                            delegate: ModelReorderDropDelegate(
+                                                targetID: profile.id,
+                                                getDraggingID: { vm.draggingLLMID },
+                                                clearDragging: { vm.clearDragging() },
+                                                move: { fromID, toID in
+                                                    store.update { cfg in
+                                                        guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
+                                                              let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
+                                                              fromIndex != toIndex else { return }
+                                                        cfg.llmPipeline.profiles.move(
+                                                            fromOffsets: IndexSet(integer: fromIndex),
+                                                            toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                        )
+                                } else {
+                                    card
+                                }
+                            }
+                        }
+                        .onHover { hovering in
+                            if hovering && NSEvent.pressedMouseButtons == 0 {
+                                vm.clearDragging()
+                            }
                         }
                     }
                 }
-                .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.55)
-                .onHover { hovering in
-                    if hovering && NSEvent.pressedMouseButtons == 0 {
-                        vm.clearDragging()
-                    }
-                }
+                .opacity(isAIActive ? 1.0 : 0.52)
+
+                promptSection
+                    .opacity(hasPrompt && !store.config.llmPipeline.enabled ? 0.65 : 1.0)
             }
         }
     }
 
+    private var promptStatusBadgeText: String {
+        if !store.config.llmPipeline.hasEffectivePrompt {
+            return "已清空 · 原样输出"
+        }
+        if LLMConfig.isBuiltInConservativePrompt(store.config.llmPipeline.systemPrompt) {
+            return "默认"
+        }
+        return "已自定义"
+    }
+
     private var promptSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("全局 AI 纠错提示词")
+            HStack(spacing: 6) {
+                Text("全局 AI 提示词")
                     .font(.subheadline.weight(.semibold))
+                sectionRoleBadge(promptStatusBadgeText)
                 Spacer()
+            }
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: binding(\.llmPipeline.systemPrompt))
+                    .font(.system(size: 11.5))
+                    .frame(height: 88)
+                    .padding(2)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+                    )
+
+                if store.config.llmPipeline.systemPrompt.isEmpty {
+                    Text("留空则自动停用 AI 处理并逐字保留听写原文；输入提示词后将按要求处理文本。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("清空后将停用 AI 处理，原样输出听写原文")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("清空") {
+                    store.update { $0.llmPipeline.systemPrompt = "" }
+                }
+                .controlSize(.small)
+                .disabled(!store.config.llmPipeline.hasEffectivePrompt)
+
                 Button("恢复默认") {
                     store.update { $0.llmPipeline.systemPrompt = LLMConfig.defaultSystemPrompt }
                 }
                 .controlSize(.small)
+                .disabled(store.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
             }
-            TextEditor(text: binding(\.llmPipeline.systemPrompt))
-                .font(.system(size: 11.5))
-                .frame(height: 98)
-                .padding(2)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
-                )
         }
     }
 
@@ -825,9 +907,7 @@ public struct SettingsView: View {
                                 SoundFeedback.preview(preset: newValue, volume: store.config.behavior.soundVolume)
                             }
                         )) {
-                            ForEach(SoundEffectPreset.allCases) { preset in
-                                Text(preset.displayName).tag(preset)
-                            }
+                            soundPickerOptions(SoundEffectPreset.startSoundOptions)
                         }
                         .labelsHidden()
                         .frame(width: 120)
@@ -856,9 +936,7 @@ public struct SettingsView: View {
                                 SoundFeedback.preview(preset: newValue, volume: store.config.behavior.soundVolume)
                             }
                         )) {
-                            ForEach(SoundEffectPreset.allCases) { preset in
-                                Text(preset.displayName).tag(preset)
-                            }
+                            soundPickerOptions(SoundEffectPreset.stopSoundOptions)
                         }
                         .labelsHidden()
                         .frame(width: 120)
@@ -912,6 +990,19 @@ public struct SettingsView: View {
 
     // MARK: - Dictionary Tab
 
+    @ViewBuilder
+    private func soundPickerOptions(_ options: [SoundEffectPreset]) -> some View {
+        ForEach(options.filter { $0 != .none }) { preset in
+            Text(preset.displayName).tag(preset)
+        }
+        Divider()
+        Text(SoundEffectPreset.none.displayName).tag(SoundEffectPreset.none)
+    }
+
+    private var hasHotwordCapableASR: Bool {
+        store.config.asrProfiles.contains { $0.enabled && $0.kind.supportsCloudHotwords }
+    }
+
     private var dictionaryTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -921,21 +1012,28 @@ public struct SettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                         Spacer()
-                        Text(store.config.dictionary.sendHotwordsToASR ? "本地替换 + 豆包热词" : "仅本地生效")
+                        Text(store.config.dictionary.sendHotwordsToASR && hasHotwordCapableASR ? "本地替换 + 云端热词" : "仅本地生效")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
                     Divider()
 
-                    Toggle("将词典作为热词发往豆包云端", isOn: binding(\.dictionary.sendHotwordsToASR))
+                    Toggle("将词典作为热词发往云端听写模型", isOn: binding(\.dictionary.sendHotwordsToASR))
                         .toggleStyle(.switch)
                         .controlSize(.small)
 
-                    Text("词替换默认仅在本地生效；自动收录会自动跳过密码框、密码管理器、终端及 .env 等敏感窗口。开启云端热词后，使用豆包语音识别时会将最多 50 条已启用的目标词发往火山引擎以提升专有名词识别率。")
+                    Text("词替换默认仅在本地生效（对所有听写模型有效）；自动收录会自动跳过密码框、密码管理器、终端及 .env 等敏感窗口。开启云端热词后，会将最多 50 条已启用的目标词随当前云端听写请求发送（支持豆包流式、百炼多模态及 Whisper 兼容接口），以提升专有名词识别率。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if store.config.dictionary.sendHotwordsToASR && !hasHotwordCapableASR && !store.config.asrProfiles.isEmpty {
+                        Text("当前已启用的听写模型暂不支持云端热词，词典仅在本地自动替换生效。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

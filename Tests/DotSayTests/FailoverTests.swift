@@ -98,15 +98,97 @@ struct FailoverTests {
         #expect(allDown.allFailed == true)
 
         let rawWithInstruction = "我是不是本地还有一次修改没有同步到云端，只读告诉我。"
+        let conservativePipeline = LLMPipelineConfig(
+            enabled: true,
+            systemPrompt: LLMConfig.defaultSystemPrompt,
+            profiles: [m1, m2]
+        )
         let overDeleted = await LLMCorrector.correctWithFailover(
             text: rawWithInstruction,
-            pipeline: pipeline,
+            pipeline: conservativePipeline,
             runner: { _, _, _ in
                 return "我是不是本地还有一次修改没有同步到云端？"
             }
         )
         #expect(overDeleted.text == rawWithInstruction)
         #expect(overDeleted.allFailed == false)
+
+        // User-authored custom prompt (e.g., translation/summarization) must be respected without over-deletion rejection
+        let customPipeline = LLMPipelineConfig(
+            enabled: true,
+            systemPrompt: "请把用户说的话翻译成简洁英文",
+            profiles: [m1]
+        )
+        let translated = await LLMCorrector.correctWithFailover(
+            text: "今天天气真好我们去公园玩吧",
+            pipeline: customPipeline,
+            runner: { _, _, _ in
+                return "Nice weather today, let's go to the park."
+            }
+        )
+        #expect(translated.text == "Nice weather today, let's go to the park.")
+        #expect(translated.providerName == "主力百炼")
+        #expect(translated.allFailed == false)
+    }
+
+    @Test func emptyPromptSkipsLLMCompletelyAndPreservesRawTextVerbatim() async {
+        var profile = LLMProfile.bailianDefault(name: "主力百炼")
+        profile.apiKey = "dummy-1"
+        let ctx = ActiveInputContext(appName: "Orca", beforeCursor: "原本输入框里的内容", afterCursor: "")
+
+        for emptyPrompt in ["", "   \n\t  "] {
+            let pipeline = LLMPipelineConfig(enabled: true, systemPrompt: emptyPrompt, profiles: [profile])
+            var invoked = false
+            let raw = "呃今天把每一个字都原封不动录下来。"
+            let result = await LLMCorrector.correctWithFailover(
+                text: raw,
+                pipeline: pipeline,
+                context: ctx,
+                runner: { _, _, _ in
+                    invoked = true
+                    return "被修改过的内容"
+                }
+            )
+            #expect(invoked == false)
+            #expect(result.text == raw)
+            #expect(result.providerName == nil)
+            #expect(result.didFallback == false)
+            #expect(result.allFailed == false)
+        }
+    }
+
+    @Test func httpASRHotwordsEncodeForBailianMultimodalAndWhisperSafely() {
+        let wav = WAVEncoder.encodePCM16kMono(Data(count: 320))
+        let payloadNoHotwords = HTTPASRClient.makeBailianMultimodalPayload(
+            wavData: wav,
+            model: "qwen3-asr-flash",
+            hotwords: []
+        )
+        let msgsNoHotwords = payloadNoHotwords["messages"] as? [[String: Any]] ?? []
+        #expect(msgsNoHotwords.count == 1)
+        #expect(msgsNoHotwords[0]["role"] as? String == "user")
+
+        let payloadWithHotwords = HTTPASRClient.makeBailianMultimodalPayload(
+            wavData: wav,
+            model: "qwen3-asr-flash",
+            hotwords: ["  DotSay ", "dotsay", "Antigravity"]
+        )
+        let msgsWithHotwords = payloadWithHotwords["messages"] as? [[String: Any]] ?? []
+        #expect(msgsWithHotwords.count == 2)
+        #expect(msgsWithHotwords[0]["role"] as? String == "system")
+        #expect(msgsWithHotwords[0]["content"] as? String == "DotSay、Antigravity")
+        #expect(msgsWithHotwords[1]["role"] as? String == "user")
+
+        #expect(HTTPASRClient.whisperHotwordPrompt(from: []) == nil)
+        let whisperPrompt = HTTPASRClient.whisperHotwordPrompt(from: ["DotSay", "Antigravity", "dotsay"])
+        #expect(whisperPrompt == "DotSay, Antigravity")
+        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay, Antigravity", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "")
+        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay 很好用", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "DotSay 很好用")
+
+        #expect(ASRProviderKind.doubaoStreaming.supportsCloudHotwords == true)
+        #expect(ASRProviderKind.bailianMultimodal.supportsCloudHotwords == true)
+        #expect(ASRProviderKind.openAIWhisper.supportsCloudHotwords == true)
+        #expect(ASRProviderKind.deepseekASR.supportsCloudHotwords == false)
     }
 
     @Test func llmContextIsolationAddendumIsAttachedOnlyWhenContextExists() async {

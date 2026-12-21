@@ -326,9 +326,14 @@ struct ConfigStoreTests {
         #expect(LLMError.httpError(statusCode: 429, message: "rate").errorDescription == "429 请求触发限流或额度不足")
     }
 
-    @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingCustomPrompt() throws {
+    @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingEmptyAndCustomPrompt() throws {
+        #expect(!LLMConfig.defaultSystemPrompt.isEmpty)
+        #expect(LLMPipelineConfig().hasEffectivePrompt == true)
         #expect(!LLMConfig.defaultSystemPrompt.contains("[参考上下文"))
         #expect(!LLMConfig.defaultSystemPrompt.contains("[待校对语音文本]"))
+        #expect(LLMConfig.isBuiltInConservativePrompt(LLMConfig.defaultSystemPrompt) == true)
+        #expect(LLMConfig.isBuiltInConservativePrompt("") == false)
+        #expect(LLMConfig.isBuiltInConservativePrompt("翻译成英文") == false)
 
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DotSayTests-PromptMig-\(UUID().uuidString)", isDirectory: true)
@@ -345,6 +350,15 @@ struct ConfigStoreTests {
             let reloaded = ConfigStore(fileURL: url)
             #expect(reloaded.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
         }
+
+        // Empty prompt must stay empty across save/reload (verbatim pass-through)
+        var emptyCfg = AppConfig()
+        emptyCfg.llmPipeline.systemPrompt = ""
+        let emptyURL = tempDir.appendingPathComponent("empty.json", isDirectory: false)
+        try JSONEncoder().encode(emptyCfg).write(to: emptyURL)
+        let reloadedEmpty = ConfigStore(fileURL: emptyURL)
+        #expect(reloadedEmpty.config.llmPipeline.systemPrompt == "")
+        #expect(reloadedEmpty.config.llmPipeline.hasEffectivePrompt == false)
 
         // Custom user prompt must NEVER be overwritten
         var customCfg = AppConfig()

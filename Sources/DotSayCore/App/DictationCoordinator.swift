@@ -260,9 +260,12 @@ public final class DictationCoordinator: ObservableObject {
         if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
             AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
         }
+        let willUseLLM = configStore.config.llmPipeline.enabled
+            && configStore.config.llmPipeline.hasEffectivePrompt
+            && configStore.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
         pendingContext = ActiveContextReader.capture(
             includeAppName: configStore.config.behavior.includeAppContext,
-            includeCursorContext: configStore.config.behavior.includeCursorContext
+            includeCursorContext: willUseLLM && configStore.config.behavior.includeCursorContext
         )
 
         inputMonitor.setBusy(true)
@@ -521,7 +524,7 @@ public final class DictationCoordinator: ObservableObject {
             var usedLLMProviderName: String?
             var warningMessage: String?
 
-            if cfg.llmPipeline.enabled {
+            if cfg.llmPipeline.enabled && cfg.llmPipeline.hasEffectivePrompt {
                 let hasLLM = cfg.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
                 if hasLLM {
                     self.statusText = "AI 润色中"

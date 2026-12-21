@@ -39,17 +39,64 @@ public final class HTTPASRClient {
         }
 
         let wavData = WAVEncoder.encodePCM16kMono(pcmData)
+        let sanitizedHotwords = DoubaoProtocol.sanitizeHotwords(hotwords)
 
         switch profile.kind {
         case .bailianMultimodal:
-            return try await transcribeBailianMultimodal(wavData: wavData, profile: profile)
+            return try await transcribeBailianMultimodal(wavData: wavData, profile: profile, hotwords: sanitizedHotwords)
         case .deepseekASR:
             return try await transcribeDeepSeekASR(wavData: wavData, profile: profile)
         case .openAIWhisper:
-            return try await transcribeOpenAIWhisper(wavData: wavData, profile: profile)
+            let whisperHotwords = ASRFailoverExecutor.hasAudibleSpeech(pcmData) ? sanitizedHotwords : []
+            return try await transcribeOpenAIWhisper(wavData: wavData, profile: profile, hotwords: whisperHotwords)
         case .doubaoStreaming:
-            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: profile, hotwords: hotwords)
+            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: profile, hotwords: sanitizedHotwords)
         }
+    }
+
+    public static func makeBailianMultimodalPayload(
+        wavData: Data,
+        model: String,
+        hotwords: [String] = []
+    ) -> [String: Any] {
+        let dataURI = "data:audio/wav;base64,\(wavData.base64EncodedString())"
+        let sanitized = DoubaoProtocol.sanitizeHotwords(hotwords)
+        var messages: [[String: Any]] = []
+        if !sanitized.isEmpty {
+            messages.append([
+                "role": "system",
+                "content": sanitized.joined(separator: "、")
+            ])
+        }
+        messages.append([
+            "role": "user",
+            "content": [
+                [
+                    "type": "input_audio",
+                    "input_audio": ["data": dataURI]
+                ]
+            ]
+        ])
+        return [
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "stream": false,
+            "messages": messages
+        ]
+    }
+
+    public static func whisperHotwordPrompt(from hotwords: [String]) -> String? {
+        let sanitized = DoubaoProtocol.sanitizeHotwords(hotwords)
+        guard !sanitized.isEmpty else { return nil }
+        return sanitized.joined(separator: ", ")
+    }
+
+    public static func sanitizeWhisperPromptEcho(text: String, hotwords: [String], prompt: String?) -> String {
+        guard let prompt = prompt, hotwords.count >= 2 else { return text }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.caseInsensitiveCompare(prompt) == .orderedSame {
+            return ""
+        }
+        return trimmed
     }
 
     public static func deepseekASRURL(from baseURL: String) -> URL? {
@@ -91,27 +138,16 @@ public final class HTTPASRClient {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func transcribeBailianMultimodal(wavData: Data, profile: ASRProfile) async throws -> String {
+    private func transcribeBailianMultimodal(wavData: Data, profile: ASRProfile, hotwords: [String] = []) async throws -> String {
         guard let url = normalizedEndpointURL(base: profile.baseURL, suffix: "/chat/completions") else {
             throw ASRError.invalidEndpoint(profile.baseURL)
         }
 
-        let dataURI = "data:audio/wav;base64,\(wavData.base64EncodedString())"
-        let payload: [String: Any] = [
-            "model": profile.model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "stream": false,
-            "messages": [
-                [
-                    "role": "user",
-                    "content": [
-                        [
-                            "type": "input_audio",
-                            "input_audio": ["data": dataURI]
-                        ]
-                    ]
-                ]
-            ]
-        ]
+        let payload = Self.makeBailianMultimodalPayload(
+            wavData: wavData,
+            model: profile.model,
+            hotwords: hotwords
+        )
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -138,7 +174,7 @@ public final class HTTPASRClient {
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func transcribeOpenAIWhisper(wavData: Data, profile: ASRProfile) async throws -> String {
+    private func transcribeOpenAIWhisper(wavData: Data, profile: ASRProfile, hotwords: [String] = []) async throws -> String {
         guard let url = normalizedEndpointURL(base: profile.baseURL, suffix: "/audio/transcriptions") else {
             throw ASRError.invalidEndpoint(profile.baseURL)
         }
@@ -154,6 +190,10 @@ public final class HTTPASRClient {
 
         appendField("model", value: profile.model.trimmingCharacters(in: .whitespacesAndNewlines))
         appendField("response_format", value: "json")
+        let hotwordPrompt = Self.whisperHotwordPrompt(from: hotwords)
+        if let prompt = hotwordPrompt {
+            appendField("prompt", value: prompt)
+        }
 
         body.append(Data("--\(boundary)\r\n".utf8))
         body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n".utf8))
@@ -180,7 +220,7 @@ public final class HTTPASRClient {
             throw ASRError.connectionFailed("未解析到识别文本")
         }
 
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.sanitizeWhisperPromptEcho(text: text, hotwords: hotwords, prompt: hotwordPrompt)
     }
 
     private func normalizedEndpointURL(base: String, suffix: String) -> URL? {
