@@ -257,6 +257,9 @@ public final class DictationCoordinator: ObservableObject {
         }
 
         editLearner.flushAndCancel()
+        if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
+        }
         pendingContext = ActiveContextReader.capture(
             includeAppName: configStore.config.behavior.includeAppContext,
             includeCursorContext: configStore.config.behavior.includeCursorContext

@@ -95,6 +95,32 @@ public enum AXTextReader {
         return isAccessibilityRestrictedApp(bundleID: app.bundleIdentifier, appName: app.localizedName)
     }
 
+    private static func inspectFrameworkEntries(for bundleURL: URL) -> [String] {
+        let fm = FileManager.default
+        let frameworksURL = bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Frameworks", isDirectory: true)
+        guard let topLevel = try? fm.contentsOfDirectory(atPath: frameworksURL.path) else {
+            return []
+        }
+        var entries = topLevel
+        // Chromium-based browsers (Chrome, Arc, Edge, Brave, ego lite, etc.) nest their
+        // Renderer helpers and chrome_crashpad_handler inside `<Name> Framework.framework/Versions/Current/Helpers/`.
+        for item in topLevel where item.hasSuffix(".framework") {
+            let fwURL = frameworksURL.appendingPathComponent(item, isDirectory: true)
+            let nestedHelperDirs = [
+                fwURL.appendingPathComponent("Versions/Current/Helpers", isDirectory: true),
+                fwURL.appendingPathComponent("Helpers", isDirectory: true)
+            ]
+            for helpersDir in nestedHelperDirs {
+                if let helperEntries = try? fm.contentsOfDirectory(atPath: helpersDir.path) {
+                    entries.append(contentsOf: helperEntries)
+                }
+            }
+        }
+        return entries
+    }
+
     /// Enables Accessibility text trees in Electron / Chromium apps once per process (zero extra permissions).
     public static func enableEnhancedAccessibilityIfNeeded(pid: pid_t) {
         guard pid > 0 else { return }
@@ -104,16 +130,12 @@ public enum AXTextReader {
         guard shouldCheck else { return }
 
         guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-        let frameworkEntries: [String]
-        if let bundleURL = app.bundleURL {
-            let frameworksURL = bundleURL
-                .appendingPathComponent("Contents", isDirectory: true)
-                .appendingPathComponent("Frameworks", isDirectory: true)
-            frameworkEntries = (try? FileManager.default.contentsOfDirectory(atPath: frameworksURL.path)) ?? []
-        } else {
-            frameworkEntries = []
+        if isAccessibilityRestrictedApp(bundleID: app.bundleIdentifier, appName: app.localizedName)
+            || ActiveContextReader.isPasswordManagerApp(bundleID: app.bundleIdentifier, appName: app.localizedName) {
+            return
         }
 
+        let frameworkEntries = app.bundleURL.map(inspectFrameworkEntries(for:)) ?? []
         guard shouldEnableEnhancedAccessibility(
             bundleID: app.bundleIdentifier,
             appName: app.localizedName,
@@ -133,7 +155,14 @@ public enum AXTextReader {
         }
         let systemWide = AXUIElementCreateSystemWide()
         if let el = copyAXElement(from: systemWide, attribute: kAXFocusedUIElementAttribute as CFString) {
-            return el
+            if let expectedPID = pid, expectedPID > 0 {
+                var actualPID: pid_t = 0
+                if AXUIElementGetPid(el, &actualPID) == .success && actualPID == expectedPID {
+                    return el
+                }
+            } else {
+                return el
+            }
         }
         if let pid = pid, pid > 0 {
             let axApp = AXUIElementCreateApplication(pid)
@@ -316,6 +345,8 @@ public enum AXTextReader {
     }
 
     /// Conservatively checks whether the currently focused element accepts text input.
+    /// Returns `false` when no editable element is focused (e.g. Finder desktop, blank browser page,
+    /// read-only views) so DotSay safely copies to clipboard instead of sending a stray Cmd+V.
     public static func hasFocusedEditableInput() -> Bool {
         guard PermissionManager.accessibilityGranted else { return true }
 
@@ -333,10 +364,12 @@ public enum AXTextReader {
             return true
         }
 
-        if let pid = frontApp?.processIdentifier {
-            enableEnhancedAccessibilityIfNeeded(pid: pid)
+        guard let pid = frontApp?.processIdentifier, pid > 0 else {
+            return false
         }
-        guard let focused = focusedElement(for: frontApp?.processIdentifier) else {
+
+        enableEnhancedAccessibilityIfNeeded(pid: pid)
+        guard let focused = focusedElement(for: pid) else {
             return false
         }
 
@@ -360,12 +393,15 @@ public enum AXTextReader {
 
         var editableRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &editableRef) == .success,
-           let isEditable = editableRef as? Bool, isEditable {
-            return true
+           let isEditable = editableRef as? Bool {
+            return isEditable
         }
 
         let nonTextSettableRoles: Set<String> = [
-            "AXSlider", "AXCheckBox", "AXPopUpButton", "AXScrollBar", "AXStepper"
+            "AXSlider", "AXCheckBox", "AXPopUpButton", "AXScrollBar", "AXStepper",
+            "AXScrollArea", "AXWindow", "AXApplication", "AXList", "AXTable",
+            "AXOutline", "AXWebArea", "AXSplitGroup", "AXTabGroup", "AXToolbar",
+            "AXMenuBar", "AXButton", "AXRadioButton", "AXDisclosureTriangle", "AXIncrementor"
         ]
         if !nonTextSettableRoles.contains(role) {
             var settable: DarwinBoolean = false
@@ -381,14 +417,14 @@ public enum AXTextReader {
             "AXGenericElement"
         ]
         if containerRoles.contains(role) {
-            var markerRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRef) == .success,
-               markerRef != nil {
-                return true
-            }
-            var rangeRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-               rangeRef != nil {
+            // Only treat a generic container as editable when its selected text can actually be modified
+            // (read-only web pages and Finder views may expose selection ranges without being editable).
+            var selectedTextSettable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(
+                element,
+                kAXSelectedTextAttribute as CFString,
+                &selectedTextSettable
+            ) == .success, selectedTextSettable.boolValue {
                 return true
             }
         }

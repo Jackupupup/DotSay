@@ -247,5 +247,10 @@ struct SecurityHardeningTests {
             appName: "Renamed Helper App",
             frameworkEntries: ["App Helper (Renderer).app"]
         ) == true)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.citrolabs.ego.lite",
+            appName: "ego lite",
+            frameworkEntries: ["ego Framework.framework", "chrome_crashpad_handler", "ego Helper (Renderer).app"]
+        ) == true)
     }
 }
