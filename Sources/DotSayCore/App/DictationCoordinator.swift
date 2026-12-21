@@ -291,8 +291,9 @@ public final class DictationCoordinator: ObservableObject {
         hudController.showRecording(mode: mode)
 
         var streamingSession: StreamingASRSession?
+        let hotwords = activeHotwords(from: configStore.config)
         if let primary = configStore.config.primaryASRProfile, primary.kind == .doubaoStreaming {
-            let doubao = DoubaoStreamingASRSession(profile: primary)
+            let doubao = DoubaoStreamingASRSession(profile: primary, hotwords: hotwords)
             doubao.start { [weak self] partial in
                 self?.hudController.updatePartialText(partial)
             }
@@ -300,9 +301,20 @@ public final class DictationCoordinator: ObservableObject {
         }
         activeASRSession = streamingSession
 
+        let behavior = configStore.config.behavior
+        let willPlayStartSound = behavior.playSoundEffects
+            && behavior.startSound != .none
+            && behavior.soundVolume > 0.001
+        let initialMuteMs = (willPlayStartSound && AudioDeviceManager.isDefaultOutputBuiltInSpeaker()) ? 85 : 0
+        if let inputVol = AudioDeviceManager.inputVolumeScalar(forUID: behavior.selectedInputDeviceUID),
+           inputVol < 0.25 {
+            NSLog("[DotSay] Low macOS microphone input volume detected: %.0f%% (AGC compensating).", inputVol * 100)
+        }
+
         do {
             try audioEngine.start(
-                preferredDeviceUID: configStore.config.behavior.selectedInputDeviceUID,
+                preferredDeviceUID: behavior.selectedInputDeviceUID,
+                initialMuteDurationMs: initialMuteMs,
                 onPCMChunk: { [weak self, weak streamingSession] chunk in
                     self?.appendRecordedPCM(chunk)
                     streamingSession?.sendAudioChunk(chunk)
@@ -466,12 +478,14 @@ public final class DictationCoordinator: ObservableObject {
         requireProcessingState: Bool
     ) async {
         let cfg = configStore.config
+        let hotwords = activeHotwords(from: cfg)
         do {
             let asrResult = try await ASRFailoverExecutor.execute(
                 profiles: cfg.asrProfiles,
                 fullPCM: fullPCM,
                 remainingPCM: remainingPCM,
                 primaryStreamingSession: streamingSession,
+                hotwords: hotwords,
                 onSwitchingProvider: { [weak self] backupName in
                     Task { @MainActor [weak self] in
                         self?.statusText = "切换 \(backupName)…"
@@ -488,7 +502,13 @@ public final class DictationCoordinator: ObservableObject {
                     self.stateMachine.completeProcessing()
                 }
                 self.inputMonitor.setBusy(false)
-                self.hudController.showToast("未识别到语音", style: .error, duration: 1.2)
+                if let inputVol = AudioDeviceManager.inputVolumeScalar(forUID: cfg.behavior.selectedInputDeviceUID),
+                   inputVol < 0.25 {
+                    let pct = Int((inputVol * 100).rounded())
+                    self.hudController.showToast("未识别到语音（系统麦克风音量仅 \(pct)%）", style: .error, duration: 2.0)
+                } else {
+                    self.hudController.showToast("未识别到语音", style: .error, duration: 1.2)
+                }
                 self.refreshIdleState()
                 return
             }
@@ -693,6 +713,12 @@ public final class DictationCoordinator: ObservableObject {
                 self.hudController.showToast("已撤回收录", isWarning: false, duration: 1.0)
             }
         }
+    }
+
+    private func activeHotwords(from cfg: AppConfig) -> [String] {
+        cfg.dictionary.rules
+            .filter { $0.enabled }
+            .map { $0.target }
     }
 
     private func refreshIdleState() {

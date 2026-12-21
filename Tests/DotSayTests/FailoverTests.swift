@@ -113,6 +113,13 @@ struct FailoverTests {
         #expect(ASRFailoverExecutor.hasAudibleSpeech(Data()) == false)
         #expect(ASRFailoverExecutor.hasAudibleSpeech(Data(count: 1600)) == false)
         #expect(ASRFailoverExecutor.hasAudibleSpeech(Data(count: 6400)) == false)
+        // Low ambient room noise (~ -38 dBFS) must NOT trigger audible-speech failover
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(makeTonePCM(sampleCount: 6400, amplitude: 550)) == false)
+        // Brief 20 ms click padded with silence must NOT trigger failover
+        var briefClick = makeTonePCM(sampleCount: 320, amplitude: 3000)
+        briefClick.append(Data(count: 6400))
+        #expect(ASRFailoverExecutor.hasAudibleSpeech(briefClick) == false)
+        // Genuine speech energy passes
         #expect(ASRFailoverExecutor.hasAudibleSpeech(makeTonePCM(sampleCount: 3200, amplitude: 2000)) == true)
     }
 
@@ -202,5 +209,29 @@ struct FailoverTests {
         )
         #expect(silentResult.text == "")
         #expect(silentResult.didFallback == false)
+    }
+
+    @Test func httpClientsReuseSharedEphemeralSessionWithoutDiskCacheOrCookies() {
+        var transientLLM: LLMCorrector? = LLMCorrector()
+        let firstLLMSession = transientLLM?.session
+        transientLLM = nil // Deallocating one instance must NOT tear down the shared pool
+
+        let secondLLM = LLMCorrector()
+        #expect(firstLLMSession === secondLLM.session)
+        #expect(secondLLM.session === LLMCorrector.sharedSession)
+        #expect(secondLLM.session.configuration.urlCache == nil)
+        #expect(secondLLM.session.configuration.httpCookieStorage == nil)
+        #expect(secondLLM.session.configuration.httpShouldSetCookies == false)
+
+        var transientASR: HTTPASRClient? = HTTPASRClient()
+        let firstASRSession = transientASR?.session
+        transientASR = nil
+
+        let secondASR = HTTPASRClient()
+        #expect(firstASRSession === secondASR.session)
+        #expect(secondASR.session === HTTPASRClient.sharedSession)
+        #expect(secondASR.session.configuration.urlCache == nil)
+        #expect(secondASR.session.configuration.httpCookieStorage == nil)
+        #expect(secondASR.session.configuration.httpShouldSetCookies == false)
     }
 }

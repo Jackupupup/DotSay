@@ -1,17 +1,21 @@
 import Foundation
 
 public final class HTTPASRClient {
-    private let session: URLSession
-
-    public init() {
+    static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 30
-        self.session = URLSession(configuration: cfg)
-    }
+        cfg.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: cfg)
+    }()
 
-    deinit {
-        session.invalidateAndCancel()
+    let session: URLSession
+
+    public init(session: URLSession? = nil) {
+        self.session = session ?? Self.sharedSession
     }
 
     public static func testConnection(profile: ASRProfile) async throws -> Int {
@@ -25,7 +29,7 @@ public final class HTTPASRClient {
         return Int(Date().timeIntervalSince(start) * 1000)
     }
 
-    public func transcribe(pcmData: Data, profile: ASRProfile) async throws -> String {
+    public func transcribe(pcmData: Data, profile: ASRProfile, hotwords: [String] = []) async throws -> String {
         guard profile.hasValidCredentials else {
             throw ASRError.missingCredentials
         }
@@ -43,7 +47,7 @@ public final class HTTPASRClient {
         case .openAIWhisper:
             return try await transcribeOpenAIWhisper(wavData: wavData, profile: profile)
         case .doubaoStreaming:
-            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: profile)
+            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: profile, hotwords: hotwords)
         }
     }
 

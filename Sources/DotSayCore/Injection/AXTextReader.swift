@@ -164,21 +164,55 @@ public enum AXTextReader {
         return false
     }
 
-    /// Reads text from native AppKit fields as well as Electron / Chromium / WebKit contenteditable editors.
+    /// Reads placeholder text (e.g. "有问题尽管问，@ 或 /") if exposed via AXPlaceholderValue.
+    public static func placeholderText(of element: AXUIElement) -> String? {
+        if let direct = readPlaceholderAttribute(of: element) {
+            return direct
+        }
+        let container = resolveEditableContainer(from: element)
+        if container !== element, let containerPh = readPlaceholderAttribute(of: container) {
+            return containerPh
+        }
+        return nil
+    }
+
+    private static func readPlaceholderAttribute(of element: AXUIElement) -> String? {
+        var phRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPlaceholderValueAttribute as CFString, &phRef) == .success,
+              let ph = phRef as? String else {
+            return nil
+        }
+        let trimmed = ph.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Reads text from native AppKit fields as well as Electron / Chromium / WebKit contenteditable editors,
+    /// while refusing to misreport empty-field placeholder overlays as user-entered text.
     public static func readText(of element: AXUIElement) -> String? {
+        let placeholder = placeholderText(of: element)
+        func strippingPlaceholder(_ text: String) -> String {
+            guard let ph = placeholder else { return text }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines) == ph ? "" : text
+        }
+
         // 1. Standard AXValue
         var valueRef: CFTypeRef?
         let valErr = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef)
         let directString = (valErr == .success) ? (valueRef as? String) : nil
         if let direct = directString, !direct.isEmpty {
-            return direct
+            return strippingPlaceholder(direct)
         }
 
         // 2. Parameterized AXStringForRange (common on Chromium / WebView text inputs)
         var countRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success,
            let num = countRef as? NSNumber {
-            let length = min(max(0, num.intValue), 8000)
+            let rawLength = num.intValue
+            if rawLength == 0 {
+                // Element explicitly reports 0 characters; do NOT walk static-text placeholder overlays.
+                return ""
+            }
+            let length = min(max(0, rawLength), 8000)
             if length > 0 {
                 var cfRange = CFRange(location: 0, length: length)
                 if let rangeVal = AXValueCreate(.cfRange, &cfRange) {
@@ -188,31 +222,39 @@ public enum AXTextReader {
                         kAXStringForRangeParameterizedAttribute as CFString,
                         rangeVal,
                         &strRef
-                    ) == .success, let str = strRef as? String, !str.isEmpty {
-                        return str
+                    ) == .success, let str = strRef as? String {
+                        return strippingPlaceholder(str)
                     }
                 }
             }
         }
 
         // 3. Chromium / WebKit TextMarker protocol (contenteditable / Lexical / ProseMirror)
-        if let markerText = readTextUsingTextMarkers(of: element), !markerText.isEmpty {
-            return markerText
+        if let markerText = readTextUsingTextMarkers(of: element) {
+            return strippingPlaceholder(markerText)
         }
         let container = resolveEditableContainer(from: element)
-        if container !== element, let markerText = readTextUsingTextMarkers(of: container), !markerText.isEmpty {
-            return markerText
+        if container !== element, let markerText = readTextUsingTextMarkers(of: container) {
+            return strippingPlaceholder(markerText)
         }
 
-        // 4. Bounded recursive traversal of AXStaticText children
+        // 4. Bounded recursive traversal of AXStaticText children (skipping known placeholder text)
         var collected = ""
         var visited = 0
-        collectStaticText(from: element, depth: 0, maxDepth: 10, maxNodes: 200, visited: &visited, output: &collected)
+        collectStaticText(
+            from: element,
+            placeholder: placeholder,
+            depth: 0,
+            maxDepth: 10,
+            maxNodes: 200,
+            visited: &visited,
+            output: &collected
+        )
         if !collected.isEmpty {
-            return collected
+            return strippingPlaceholder(collected)
         }
 
-        return directString
+        return directString.map(strippingPlaceholder)
     }
 
     private static func readTextUsingTextMarkers(of element: AXUIElement) -> String? {
@@ -259,6 +301,7 @@ public enum AXTextReader {
 
     private static func collectStaticText(
         from element: AXUIElement,
+        placeholder: String?,
         depth: Int,
         maxDepth: Int,
         maxNodes: Int,
@@ -273,6 +316,9 @@ public enum AXTextReader {
             var valRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valRef) == .success,
                let text = valRef as? String, !text.isEmpty {
+                if let ph = placeholder, text.trimmingCharacters(in: .whitespacesAndNewlines) == ph {
+                    return
+                }
                 output.append(text)
             }
             return
@@ -288,6 +334,7 @@ public enum AXTextReader {
             guard visited < maxNodes else { break }
             collectStaticText(
                 from: child,
+                placeholder: placeholder,
                 depth: depth + 1,
                 maxDepth: maxDepth,
                 maxNodes: maxNodes,

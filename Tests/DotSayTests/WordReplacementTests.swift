@@ -29,6 +29,16 @@ struct WordReplacementTests {
         #expect(WordReplacementEngine.apply(to: "total price now", rules: rules) == "total $100 now")
     }
 
+    @Test func singlePassReplacementPreventsCascadingDoubleRewrite() {
+        let rules = [
+            WordReplacementRule(source: "百练", target: "阿里云百炼"),
+            WordReplacementRule(source: "百炼", target: "百炼平台"),
+            WordReplacementRule(source: "dsay", target: "DotSay"),
+            WordReplacementRule(source: "DotSay", target: "DotSay App")
+        ]
+        #expect(WordReplacementEngine.apply(to: "我在百练测试 dsay", rules: rules) == "我在阿里云百炼测试 DotSay")
+    }
+
     @Test func diffExtractsWholeEnglishWordReplacement() {
         let learned = PostPasteEditDiff.extractReplacement(
             original: "把这个 API 写入 dsay 吧",
@@ -83,12 +93,18 @@ struct WordReplacementTests {
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "百练", target: "百炼") == true)
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "胶南", target: "胶囊") == true)
 
-        // Immediate learn: English/brand terms & CJK→ASCII
-        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "gym", target: "Gemini") == true)
-        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "语音软件", target: "DotSay") == true)
+        // Immediate learn: genuine CJK→ASCII phonetic transliterations & close ASCII spelling/casing fixes
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "欧卡", target: "Orca") == true)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "杰米尼", target: "Gemini") == true)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "克劳德", target: "Claude") == true)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "dsay", target: "DotSay") == true)
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "antigravity", target: "Antigravity") == true)
 
-        // Deferred (require 2 identical occurrences): unrelated slips
+        // Deferred (must NOT learn immediately): semantic/wording swaps & low-similarity edits
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "分支", target: "main") == false)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "语音软件", target: "DotSay") == false)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "bot", target: "bug") == false)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "master", target: "main") == false)
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "键盘", target: "胶囊") == false)
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "前面", target: "胶囊") == false)
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "hello", target: "world") == false)
@@ -102,5 +118,37 @@ struct WordReplacementTests {
         #expect(extracted?.source == "dsay")
         #expect(extracted?.target == "dotsay")
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "dsay", target: "dotsay") == true)
+    }
+
+    @Test func diffRejectsPlaceholderAndUnrelatedFullReplacementButAllowsPhoneticWholeWordFix() {
+        // Placeholder appearing after user deletes pasted text MUST be rejected
+        #expect(PostPasteEditDiff.extractReplacement(
+            original: "Thank you",
+            edited: "有问题尽管问，@ 或 /"
+        ) == nil)
+        // Unrelated full replacement on short text MUST be rejected
+        #expect(PostPasteEditDiff.extractReplacement(
+            original: "Thank you",
+            edited: "你好世界"
+        ) == nil)
+        // Genuine whole-word phonetic/brand fix still works
+        let brandFix = PostPasteEditDiff.extractReplacement(original: "Antigua", edited: "Antigravity")
+        #expect(brandFix?.source == "Antigua")
+        #expect(brandFix?.target == "Antigravity")
+
+        let homophoneFix = PostPasteEditDiff.extractReplacement(original: "清亮", edited: "轻量")
+        #expect(homophoneFix?.source == "清亮")
+        #expect(homophoneFix?.target == "轻量")
+    }
+
+    @Test func llmSanitizeContextLeakBlocksCopiedPlaceholderAndPreservesValidCorrections() {
+        let ctx = ActiveInputContext(appName: "Orca", beforeCursor: "有问题尽管问，@ 或 /", afterCursor: "")
+        // Leaked placeholder copied when raw ASR was filler "嗯。" -> blocked
+        #expect(LLMCorrector.sanitizeContextLeak(output: "有问题尽管问", rawText: "嗯。", context: ctx) == "嗯。")
+        #expect(LLMCorrector.sanitizeContextLeak(output: "有问题尽管问，@ 或 /", rawText: "啊。", context: ctx) == "啊。")
+        // Leaked beforeCursor prepended to valid output -> stripped cleanly
+        #expect(LLMCorrector.sanitizeContextLeak(output: "有问题尽管问，@ 或 / 测试一下", rawText: "测试一下。", context: ctx) == "测试一下")
+        // Normal correction not leaked from context -> preserved
+        #expect(LLMCorrector.sanitizeContextLeak(output: "识别率下降了", rawText: "识别人就下降了。", context: ctx) == "识别率下降了")
     }
 }

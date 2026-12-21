@@ -4,33 +4,61 @@ public enum WordReplacementEngine {
     public static func apply(to text: String, rules: [WordReplacementRule]) -> String {
         guard !text.isEmpty, !rules.isEmpty else { return text }
 
+        var seenLower = Set<String>()
         let activeRules = rules
-            .compactMap { rule -> (source: String, target: String)? in
+            .compactMap { rule -> (source: String, target: String, lower: String)? in
                 guard rule.enabled else { return nil }
                 let src = rule.source.trimmingCharacters(in: .whitespacesAndNewlines)
                 let dst = rule.target.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !src.isEmpty, src != dst else { return nil }
-                return (src, dst)
+                let lower = src.lowercased()
+                guard seenLower.insert(lower).inserted else { return nil }
+                return (src, dst, lower)
             }
             .sorted { $0.source.count > $1.source.count }
 
         guard !activeRules.isEmpty else { return text }
 
-        var result = text
+        // Single-pass, longest-first, non-overlapping replacement prevents cascading
+        // double-replacements (e.g. A→B followed by B→C rewriting A's output into C).
+        var lookup: [String: String] = Dictionary(minimumCapacity: activeRules.count)
+        var subPatterns: [String] = []
+        subPatterns.reserveCapacity(activeRules.count)
+
         for rule in activeRules {
+            lookup[rule.lower] = rule.target
+            let escaped = NSRegularExpression.escapedPattern(for: rule.source)
             if isPureASCIIWord(rule.source) {
-                let escapedPattern = NSRegularExpression.escapedPattern(for: rule.source)
-                let pattern = "(?<![A-Za-z0-9_])\(escapedPattern)(?![A-Za-z0-9_])"
-                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                    let escapedTemplate = NSRegularExpression.escapedTemplate(for: rule.target)
-                    let range = NSRange(result.startIndex..<result.endIndex, in: result)
-                    result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: escapedTemplate)
-                }
+                subPatterns.append("(?<![A-Za-z0-9_])\(escaped)(?![A-Za-z0-9_])")
             } else {
-                result = result.replacingOccurrences(of: rule.source, with: rule.target, options: [.caseInsensitive])
+                subPatterns.append(escaped)
             }
         }
-        return result
+
+        let combinedPattern = subPatterns.joined(separator: "|")
+        guard let regex = try? NSRegularExpression(pattern: combinedPattern, options: [.caseInsensitive]) else {
+            return text
+        }
+
+        let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = regex.matches(in: text, options: [], range: fullRange)
+        guard !matches.isEmpty else { return text }
+
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = text.startIndex
+
+        for match in matches {
+            guard let swiftRange = Range(match.range, in: text), swiftRange.lowerBound >= cursor else {
+                continue
+            }
+            output.append(contentsOf: text[cursor..<swiftRange.lowerBound])
+            let matched = String(text[swiftRange])
+            output.append(lookup[matched.lowercased()] ?? matched)
+            cursor = swiftRange.upperBound
+        }
+        output.append(contentsOf: text[cursor..<text.endIndex])
+        return output
     }
 
     private static func isPureASCIIWord(_ value: String) -> Bool {

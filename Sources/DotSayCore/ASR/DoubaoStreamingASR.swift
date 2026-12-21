@@ -37,8 +37,30 @@ public enum DoubaoProtocol {
         enablePunctuation: Bool = true,
         showUtterances: Bool = true,
         resultType: String = "full",
+        hotwords: [String] = [],
         useGzip: Bool = false
     ) throws -> Data {
+        var requestBody: [String: Any] = [
+            "model_name": modelName,
+            "enable_itn": enableITN,
+            "enable_punc": enablePunctuation,
+            "show_utterances": showUtterances,
+            "result_type": resultType
+        ]
+
+        let sanitizedHotwords = sanitizeHotwords(hotwords)
+        if !sanitizedHotwords.isEmpty {
+            let contextObj: [String: Any] = [
+                "hotwords": sanitizedHotwords.map { ["word": $0] }
+            ]
+            if let contextData = try? JSONSerialization.data(withJSONObject: contextObj, options: [.sortedKeys]),
+               let contextString = String(data: contextData, encoding: .utf8) {
+                requestBody["corpus"] = [
+                    "context": contextString
+                ]
+            }
+        }
+
         let body: [String: Any] = [
             "user": ["uid": uid],
             "audio": [
@@ -47,13 +69,7 @@ public enum DoubaoProtocol {
                 "bits": 16,
                 "channel": 1
             ],
-            "request": [
-                "model_name": modelName,
-                "enable_itn": enableITN,
-                "enable_punc": enablePunctuation,
-                "show_utterances": showUtterances,
-                "result_type": resultType
-            ]
+            "request": requestBody
         ]
 
         let rawJSON = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
@@ -192,6 +208,23 @@ public enum DoubaoProtocol {
         return ""
     }
 
+    public static func sanitizeHotwords(_ words: [String], maxCount: Int = 50) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in words {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 40 else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+                if result.count >= maxCount {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
     private static func appendUInt32BE(_ data: inout Data, _ value: UInt32) {
         var be = value.bigEndian
         withUnsafeBytes(of: &be) { bytes in
@@ -208,15 +241,170 @@ public enum DoubaoProtocol {
     }
 }
 
+/// Serializes WebSocket frame sends in strict FIFO order so audio chunks and final frames
+/// can never overtake the initial config frame or earlier buffered audio chunks.
+public final class DoubaoSerialFrameSender: @unchecked Sendable {
+    public typealias TransportSend = @Sendable (Data, @escaping @Sendable (Error?) -> Void) -> Void
+
+    private let lock = NSLock()
+    private var transportSend: TransportSend?
+    private var queue: [Data] = []
+    private var isSending = false
+    private var isStopped = false
+    private var isFinalized = false
+    private var onError: (@Sendable (Error) -> Void)?
+
+    public init() {}
+
+    public func attach(
+        transportSend: @escaping TransportSend,
+        onError: @escaping @Sendable (Error) -> Void
+    ) {
+        lock.lock()
+        guard !isStopped else {
+            lock.unlock()
+            return
+        }
+        self.transportSend = transportSend
+        self.onError = onError
+        let next = dequeueNextIfIdleLocked()
+        lock.unlock()
+        if let frame = next {
+            dispatchLoop(initialFrame: frame)
+        }
+    }
+
+    public func enqueue(_ frame: Data) {
+        lock.lock()
+        guard !isStopped, !isFinalized else {
+            lock.unlock()
+            return
+        }
+        queue.append(frame)
+        let next = dequeueNextIfIdleLocked()
+        lock.unlock()
+        if let frame = next {
+            dispatchLoop(initialFrame: frame)
+        }
+    }
+
+    /// Atomically enqueues the final frame and rejects any subsequent non-final enqueues.
+    public func enqueueFinal(_ frame: Data) {
+        lock.lock()
+        guard !isStopped, !isFinalized else {
+            lock.unlock()
+            return
+        }
+        isFinalized = true
+        queue.append(frame)
+        let next = dequeueNextIfIdleLocked()
+        lock.unlock()
+        if let frame = next {
+            dispatchLoop(initialFrame: frame)
+        }
+    }
+
+    public func stop() {
+        lock.lock()
+        isStopped = true
+        queue.removeAll()
+        isSending = false
+        transportSend = nil
+        onError = nil
+        lock.unlock()
+    }
+
+    private func dequeueNextIfIdleLocked() -> Data? {
+        guard !isStopped, !isSending, transportSend != nil, !queue.isEmpty else {
+            return nil
+        }
+        isSending = true
+        return queue.removeFirst()
+    }
+
+    private final class DispatchStepState: @unchecked Sendable {
+        let lock = NSLock()
+        var finishedSynchronously = false
+        var syncNextFrame: Data?
+        var didReturnFromSend = false
+    }
+
+    private func dispatchLoop(initialFrame: Data) {
+        var currentFrame: Data? = initialFrame
+        while let frame = currentFrame {
+            currentFrame = nil
+            let sendFn: TransportSend? = lock.withLock {
+                isStopped ? nil : transportSend
+            }
+            guard let sendFn else { return }
+
+            let stepState = DispatchStepState()
+
+            sendFn(frame) { [weak self] error in
+                guard let self else { return }
+                if let error {
+                    let errHandler: (@Sendable (Error) -> Void)? = self.lock.withLock {
+                        guard !self.isStopped else { return nil }
+                        self.isStopped = true
+                        self.isSending = false
+                        self.queue.removeAll()
+                        let h = self.onError
+                        self.transportSend = nil
+                        self.onError = nil
+                        return h
+                    }
+                    errHandler?(error)
+                    return
+                }
+
+                let next: Data? = self.lock.withLock {
+                    self.isSending = false
+                    return self.dequeueNextIfIdleLocked()
+                }
+                guard let nextFrame = next else { return }
+
+                let shouldContinueAsync: Bool = stepState.lock.withLock {
+                    if stepState.didReturnFromSend {
+                        return true
+                    } else {
+                        stepState.finishedSynchronously = true
+                        stepState.syncNextFrame = nextFrame
+                        return false
+                    }
+                }
+                if shouldContinueAsync {
+                    self.dispatchLoop(initialFrame: nextFrame)
+                }
+            }
+
+            let nextSync: Data? = stepState.lock.withLock {
+                stepState.didReturnFromSend = true
+                return stepState.finishedSynchronously ? stepState.syncNextFrame : nil
+            }
+            currentFrame = nextSync
+        }
+    }
+}
+
 public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Sendable {
+    private static let sharedSession: URLSession = {
+        let urlConfig = URLSessionConfiguration.ephemeral
+        urlConfig.urlCache = nil
+        urlConfig.httpCookieStorage = nil
+        urlConfig.httpShouldSetCookies = false
+        urlConfig.timeoutIntervalForRequest = 10
+        urlConfig.timeoutIntervalForResource = 120
+        return URLSession(configuration: urlConfig)
+    }()
+
     private let config: ASRConfig
+    private let hotwords: [String]
     private let finishTimeoutNanoseconds: UInt64
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
+    private let frameSender = DoubaoSerialFrameSender()
 
     private let lock = NSLock()
-    private var pendingChunks: [Data] = []
-    private var isConfigSent = false
     private var isClosed = false
     private var isFinished = false
     private var latestText = ""
@@ -224,14 +412,18 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     private var onPartialText: ((String) -> Void)?
     private var finishContinuation: CheckedContinuation<String, Error>?
 
-    public convenience init(profile: ASRProfile) {
-        self.init(config: profile.toLegacyASRConfig())
+    public convenience init(profile: ASRProfile, hotwords: [String] = []) {
+        self.init(config: profile.toLegacyASRConfig(), hotwords: hotwords)
     }
 
     /// Replays already-recorded 16kHz PCM audio through Doubao streaming ASR (used for fallback backups).
-    public static func transcribeBufferedPCM(_ pcmData: Data, profile: ASRProfile) async throws -> String {
+    public static func transcribeBufferedPCM(
+        _ pcmData: Data,
+        profile: ASRProfile,
+        hotwords: [String] = []
+    ) async throws -> String {
         guard !pcmData.isEmpty else { return "" }
-        let session = DoubaoStreamingASRSession(profile: profile)
+        let session = DoubaoStreamingASRSession(profile: profile, hotwords: hotwords)
         session.start(onPartialText: { _ in })
 
         let chunkSize = 6400 // 200ms slices
@@ -245,18 +437,19 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         return try await session.finish(finalPCM: tail)
     }
 
-    public init(config: ASRConfig, finishTimeoutNanoseconds: UInt64 = 6_000_000_000) {
+    public init(
+        config: ASRConfig,
+        hotwords: [String] = [],
+        finishTimeoutNanoseconds: UInt64 = 6_000_000_000
+    ) {
         self.config = config
+        self.hotwords = DoubaoProtocol.sanitizeHotwords(hotwords)
         self.finishTimeoutNanoseconds = finishTimeoutNanoseconds
-        let urlConfig = URLSessionConfiguration.ephemeral
-        urlConfig.timeoutIntervalForRequest = 10
-        urlConfig.timeoutIntervalForResource = 120
-        self.session = URLSession(configuration: urlConfig)
+        self.session = Self.sharedSession
     }
 
     deinit {
         cancel()
-        session.invalidateAndCancel()
     }
 
     public func start(onPartialText: @escaping (String) -> Void) {
@@ -277,6 +470,14 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
             return
         }
 
+        let initFrame: Data
+        do {
+            initFrame = try DoubaoProtocol.makeFullClientRequest(hotwords: hotwords)
+        } catch {
+            fail(with: ASRError.connectionFailed(error.localizedDescription))
+            return
+        }
+
         var request = URLRequest(url: url)
         request.setValue(config.doubaoResourceId.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-Api-Resource-Id")
         request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "X-Api-Connect-Id")
@@ -293,6 +494,10 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         self.onPartialText = onPartialText
         lock.unlock()
 
+        // Enqueue the initial config frame BEFORE attaching transport so any subsequent
+        // sendAudioChunk / finish calls are strictly serialized behind it.
+        frameSender.enqueue(initFrame)
+
         let wsTask = session.webSocketTask(with: request)
         self.task = wsTask
         wsTask.resume()
@@ -300,53 +505,25 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         // Start receive loop
         receiveNext()
 
-        // Send initial configuration frame
-        do {
-            let initFrame = try DoubaoProtocol.makeFullClientRequest()
-            wsTask.send(.data(initFrame)) { [weak self] error in
-                guard let self = self else { return }
-                if let error = error {
-                    self.fail(with: ASRError.connectionFailed(error.localizedDescription))
-                    return
-                }
-                self.lock.lock()
-                self.isConfigSent = true
-                let toFlush = self.pendingChunks
-                self.pendingChunks.removeAll()
-                let alreadyFinished = self.isFinished
-                self.lock.unlock()
-
-                for chunk in toFlush {
-                    let frame = DoubaoProtocol.makeAudioFrame(pcmData: chunk, isFinal: false)
-                    self.task?.send(.data(frame)) { _ in }
-                }
-
-                if alreadyFinished {
-                    let finalFrame = DoubaoProtocol.makeAudioFrame(pcmData: Data(), isFinal: true)
-                    self.task?.send(.data(finalFrame)) { _ in }
-                }
+        frameSender.attach(
+            transportSend: { frame, completion in
+                wsTask.send(.data(frame), completionHandler: completion)
+            },
+            onError: { [weak self] error in
+                self?.fail(with: ASRError.connectionFailed(error.localizedDescription))
             }
-        } catch {
-            fail(with: ASRError.connectionFailed(error.localizedDescription))
-        }
+        )
     }
 
     public func sendAudioChunk(_ pcmData: Data) {
         guard !pcmData.isEmpty else { return }
-        lock.lock()
-        if isClosed || isFinished {
-            lock.unlock()
-            return
-        }
-        if !isConfigSent {
-            pendingChunks.append(pcmData)
-            lock.unlock()
-            return
-        }
-        lock.unlock()
-
         let frame = DoubaoProtocol.makeAudioFrame(pcmData: pcmData, isFinal: false)
-        task?.send(.data(frame)) { _ in }
+        let shouldEnqueue: Bool = lock.withLock {
+            guard !isClosed && !isFinished else { return false }
+            return true
+        }
+        guard shouldEnqueue else { return }
+        frameSender.enqueue(frame)
     }
 
     public func finish(finalPCM: Data) async throws -> String {
@@ -360,29 +537,19 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
             throw err
         }
 
-        let (alreadyClosed, existingText, readyToSend): (Bool, String, Bool) = lock.withLock {
+        let (alreadyClosed, existingText): (Bool, String) = lock.withLock {
             if isClosed {
-                return (true, latestText, false)
+                return (true, latestText)
             }
             isFinished = true
-            let ready = isConfigSent
-            if !ready && !finalPCM.isEmpty {
-                pendingChunks.append(finalPCM)
-            }
-            return (false, latestText, ready)
+            return (false, latestText)
         }
         if alreadyClosed {
             return existingText
         }
 
-        if readyToSend {
-            let finalFrame = DoubaoProtocol.makeAudioFrame(pcmData: finalPCM, isFinal: true)
-            task?.send(.data(finalFrame)) { [weak self] error in
-                if let error = error {
-                    self?.fail(with: ASRError.connectionFailed(error.localizedDescription))
-                }
-            }
-        }
+        let finalFrame = DoubaoProtocol.makeAudioFrame(pcmData: finalPCM, isFinal: true)
+        frameSender.enqueueFinal(finalFrame)
 
         // Wait for final server response with timeout
         return try await withThrowingTaskGroup(of: String.self) { group in
@@ -450,11 +617,11 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     public func cancel() {
         lock.lock()
         isClosed = true
-        pendingChunks.removeAll()
         let cont = finishContinuation
         finishContinuation = nil
         lock.unlock()
 
+        frameSender.stop()
         cont?.resume(throwing: ASRError.cancelled)
         cleanupSocket()
     }
@@ -575,6 +742,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     }
 
     private func cleanupSocket() {
+        frameSender.stop()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
     }

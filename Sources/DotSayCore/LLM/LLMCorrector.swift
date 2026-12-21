@@ -49,17 +49,21 @@ public struct LLMCorrectionResult: Equatable, Sendable {
 }
 
 public final class LLMCorrector {
-    private let session: URLSession
-
-    public init() {
+    static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 15
-        self.session = URLSession(configuration: cfg)
-    }
+        cfg.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: cfg)
+    }()
 
-    deinit {
-        session.invalidateAndCancel()
+    let session: URLSession
+
+    public init(session: URLSession? = nil) {
+        self.session = session ?? Self.sharedSession
     }
 
     public static func completionsURL(from baseURL: String) -> URL? {
@@ -134,15 +138,10 @@ public final class LLMCorrector {
             request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
 
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 10
-        let tempSession = URLSession(configuration: cfg)
-        defer { tempSession.invalidateAndCancel() }
-
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await tempSession.data(for: request)
+            (data, response) = try await Self.sharedSession.data(for: request)
         } catch {
             throw LLMError.networkError(error.localizedDescription)
         }
@@ -220,8 +219,9 @@ public final class LLMCorrector {
                 let output = try await runner(userMessage, profile, pipeline.systemPrompt)
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
+                    let safeOutput = sanitizeContextLeak(output: trimmed, rawText: text, context: context)
                     return LLMCorrectionResult(
-                        text: trimmed,
+                        text: safeOutput,
                         providerName: profile.name,
                         didFallback: index > 0,
                         allFailed: false
@@ -233,6 +233,52 @@ public final class LLMCorrector {
         }
 
         return LLMCorrectionResult(text: text, providerName: nil, didFallback: false, allFailed: true)
+    }
+
+    /// Guards against the LLM accidentally copying cursor/placeholder context instead of proofreading
+    /// a very short utterance (for example, raw ASR "嗯。" turning into "有问题尽管问").
+    public static func sanitizeContextLeak(
+        output: String,
+        rawText: String,
+        context: ActiveInputContext?
+    ) -> String {
+        guard let context = context, !context.isEmpty else { return output }
+        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRaw = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOutput.isEmpty, !trimmedRaw.isEmpty, trimmedOutput != trimmedRaw else {
+            return output
+        }
+
+        let candidates = [context.beforeCursor, context.afterCursor]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !candidates.isEmpty else { return output }
+
+        // 1. If the LLM accidentally prepended beforeCursor to the proofread text, strip that prefix.
+        let beforeTrimmed = context.beforeCursor.trimmingCharacters(in: .whitespacesAndNewlines)
+        if beforeTrimmed.count >= 4,
+           !trimmedRaw.contains(beforeTrimmed),
+           trimmedOutput.hasPrefix(beforeTrimmed) {
+            let remainder = String(trimmedOutput.dropFirst(beforeTrimmed.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return remainder.isEmpty ? rawText : remainder
+        }
+
+        // 2. If the output is verbatim (or a substring of) cursor context with zero overlap with raw ASR, reject it.
+        let matchesContext = candidates.contains { ctx in
+            ctx.contains(trimmedOutput) || trimmedOutput == ctx
+        }
+        guard matchesContext else { return output }
+
+        let stripPunct = CharacterSet.punctuationCharacters
+            .union(.whitespacesAndNewlines)
+            .union(.symbols)
+        let rawScalars = Set(trimmedRaw.unicodeScalars.filter { !stripPunct.contains($0) })
+        let outScalars = Set(trimmedOutput.unicodeScalars.filter { !stripPunct.contains($0) })
+        if !trimmedRaw.contains(trimmedOutput) && rawScalars.isDisjoint(with: outScalars) {
+            return rawText
+        }
+        return output
     }
 
     public func correct(

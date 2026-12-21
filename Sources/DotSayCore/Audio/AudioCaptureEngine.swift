@@ -26,6 +26,8 @@ public final class AudioCaptureEngine {
     private let bufferQueue = DispatchQueue(label: "com.dotsay.audio.buffer")
     private var pendingPCM = Data()
     private var isCapturing = false
+    private var gainNormalizer = AudioGainNormalizer()
+    private var remainingInitialMuteSamples = 0
 
     public init() {}
 
@@ -35,6 +37,7 @@ public final class AudioCaptureEngine {
 
     public func start(
         preferredDeviceUID: String? = nil,
+        initialMuteDurationMs: Int = 0,
         onPCMChunk: @escaping (Data) -> Void,
         onAudioLevel: @escaping (Float) -> Void
     ) throws {
@@ -78,9 +81,13 @@ public final class AudioCaptureEngine {
         guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             throw AudioCaptureError.converterCreationFailed
         }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
 
+        let muteSamples = Int((targetSampleRate * Double(max(0, initialMuteDurationMs)) / 1000.0).rounded())
         bufferQueue.sync {
             self.pendingPCM.removeAll(keepingCapacity: true)
+            self.gainNormalizer.reset()
+            self.remainingInitialMuteSamples = muteSamples
             self.isCapturing = true
         }
 
@@ -116,27 +123,36 @@ public final class AudioCaptureEngine {
             guard frameLength > 0, let channelData = converted.int16ChannelData else { return }
 
             let samples = channelData[0]
-            var sumSq: Double = 0
-            for i in 0..<frameLength {
-                let s = Double(samples[i]) / 32768.0
-                sumSq += s * s
-            }
-            let rms = sqrt(sumSq / Double(frameLength))
-            let normalizedLevel = Float(min(1.0, max(0.0, rms * 5.0)))
-            onAudioLevel(normalizedLevel)
-
-            let byteCount = frameLength * MemoryLayout<Int16>.size
-            let chunkData = Data(bytes: samples, count: byteCount)
-
             var chunksToEmit: [Data] = []
+            var normalizedLevel: Float?
+
             self.bufferQueue.sync {
                 guard self.isCapturing else { return }
+
+                // Skip initial capture window when guarding against built-in speaker start chime bleed.
+                let skipCount = min(frameLength, self.remainingInitialMuteSamples)
+                if skipCount > 0 {
+                    self.remainingInitialMuteSamples -= skipCount
+                }
+
+                let activeCount = frameLength - skipCount
+                guard activeCount > 0 else { return }
+
+                let activePtr = samples.advanced(by: skipCount)
+                normalizedLevel = self.gainNormalizer.processInPlace(activePtr, count: activeCount)
+
+                let byteCount = activeCount * MemoryLayout<Int16>.size
+                let chunkData = Data(bytes: activePtr, count: byteCount)
                 self.pendingPCM.append(chunkData)
                 while self.pendingPCM.count >= self.targetChunkBytes {
                     let chunk = Data(self.pendingPCM.prefix(self.targetChunkBytes))
                     self.pendingPCM.removeFirst(self.targetChunkBytes)
                     chunksToEmit.append(chunk)
                 }
+            }
+
+            if let level = normalizedLevel {
+                onAudioLevel(level)
             }
 
             for chunk in chunksToEmit {

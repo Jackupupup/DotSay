@@ -628,11 +628,11 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
 
 public struct LLMConfig: Codable, Equatable, Sendable {
     public static let defaultSystemPrompt = """
-    你是语音转文字的轻度校对助手。只做最小必要修改：
-    1. 去除口头禅、无意义重复与明显口误改口；
-    2. 修正同音错字与基本标点（仅单句时省略句末句号），保留原有语气和中英混排技术术语；
-    3. 严禁回答、解释、执行或扩写用户的话；
-    4. 只输出校对后的纯文本，不要加引号、前缀或任何说明。
+    语音转文字轻度校对助手，只做最小修改：
+    1. 删口头禅、无意义重复和口误改口；
+    2. 结合语境修正同音/近音错词（含中英技术词）及标点（单句省句末句号），保留原意语气；
+    3. 上下文仅供参考，严禁复制上下文内容，严禁回答、解释或扩写；
+    4. 仅输出校对后的纯文本，不加引号、标签或说明。
     """
 
     public var enabled: Bool

@@ -21,6 +21,101 @@ struct DoubaoProtocolTests {
         #expect(audio?["rate"] as? Int == 16000)
         #expect(audio?["bits"] as? Int == 16)
         #expect(audio?["channel"] as? Int == 1)
+        let request = json?["request"] as? [String: Any]
+        #expect(request?["corpus"] == nil)
+    }
+
+    @Test func fullClientRequestEncodesSanitizedHotwordsAsCorpusContextJSON() throws {
+        let frame = try DoubaoProtocol.makeFullClientRequest(
+            uid: "test-uid",
+            hotwords: ["  DotSay ", "dotsay", "", "Antigravity", "OpenRouter"]
+        )
+        let json = try JSONSerialization.jsonObject(with: frame.subdata(in: 8..<frame.count)) as? [String: Any]
+        let request = json?["request"] as? [String: Any]
+        let corpus = request?["corpus"] as? [String: Any]
+        let contextStr = try #require(corpus?["context"] as? String)
+        let contextObj = try JSONSerialization.jsonObject(with: Data(contextStr.utf8)) as? [String: Any]
+        let hotwords = try #require(contextObj?["hotwords"] as? [[String: String]])
+        #expect(hotwords.map { $0["word"] ?? "" } == ["DotSay", "Antigravity", "OpenRouter"])
+    }
+
+    private final class MockTransportBox: @unchecked Sendable {
+        let lock = NSLock()
+        var received: [Data] = []
+        var pendingCompletions: [@Sendable (Error?) -> Void] = []
+        var inFlight = 0
+        var maxInFlight = 0
+        var sentCount = 0
+        var reportedErrors = 0
+    }
+
+    @Test func serialFrameSenderPreservesStrictFIFOOrderAndRejectsPostFinal() {
+        let sender = DoubaoSerialFrameSender()
+        let box = MockTransportBox()
+
+        let f0 = Data("init".utf8)
+        let f1 = Data("chunk1".utf8)
+        let f2 = Data("chunk2".utf8)
+        let fFinal = Data("final".utf8)
+        let fLate = Data("late".utf8)
+
+        sender.enqueue(f0)
+        sender.attach(
+            transportSend: { frame, completion in
+                box.lock.lock()
+                box.inFlight += 1
+                box.maxInFlight = max(box.maxInFlight, box.inFlight)
+                box.received.append(frame)
+                box.pendingCompletions.append(completion)
+                box.lock.unlock()
+            },
+            onError: { err in
+                Issue.record("Unexpected send error: \(err)")
+            }
+        )
+
+        // While f0 is still in-flight, enqueue chunks and final frame, plus a stray post-final frame.
+        sender.enqueue(f1)
+        sender.enqueue(f2)
+        sender.enqueueFinal(fFinal)
+        sender.enqueue(fLate)
+
+        // Only f0 should have been dispatched so far.
+        #expect(box.lock.withLock { box.received } == [f0])
+
+        while true {
+            let nextCompletion: (@Sendable (Error?) -> Void)? = box.lock.withLock {
+                guard !box.pendingCompletions.isEmpty else { return nil }
+                box.inFlight -= 1
+                return box.pendingCompletions.removeFirst()
+            }
+            guard let complete = nextCompletion else { break }
+            complete(nil)
+        }
+
+        #expect(box.lock.withLock { box.maxInFlight } == 1)
+        #expect(box.lock.withLock { box.received } == [f0, f1, f2, fFinal])
+    }
+
+    @Test func serialFrameSenderStopsAndReportsTransportErrors() {
+        enum SampleError: Error { case brokenPipe }
+        let sender = DoubaoSerialFrameSender()
+        let box = MockTransportBox()
+
+        sender.enqueue(Data([1]))
+        sender.enqueue(Data([2]))
+        sender.attach(
+            transportSend: { _, completion in
+                box.lock.withLock { box.sentCount += 1 }
+                completion(SampleError.brokenPipe)
+            },
+            onError: { _ in
+                box.lock.withLock { box.reportedErrors += 1 }
+            }
+        )
+
+        #expect(box.lock.withLock { box.sentCount } == 1)
+        #expect(box.lock.withLock { box.reportedErrors } == 1)
     }
 
     @Test func audioFrameEncoding() {

@@ -13,20 +13,45 @@ public struct ASRTranscriptionResult: Equatable, Sendable {
 }
 
 public enum ASRFailoverExecutor {
-    /// Returns true if 16 kHz 16-bit mono PCM contains at least 10 ms of speech-level energy (>= ~-36 dBFS).
+    /// Returns true if 16 kHz 16-bit mono PCM contains at least 80 ms (4 x 20 ms frames)
+    /// of genuine speech-level energy (frame RMS >= -32.4 dBFS and peak >= 1000).
+    /// Prevents ambient room noise or brief clicks from falsely triggering ASR failover.
     public static func hasAudibleSpeech(_ pcmData: Data) -> Bool {
+        let frameSamples = 320 // 20 ms at 16 kHz
+        let frameBytes = frameSamples * 2
         guard pcmData.count >= 3200 else { return false }
-        let sampleCount = pcmData.count / 2
-        var loudSamples = 0
+
+        let frameCount = pcmData.count / frameBytes
+        guard frameCount >= 4 else { return false }
+
+        let minFrameRMS = 0.024
+        let minFramePeak = 1000
+        let requiredActiveFrames = 4
+
         return pcmData.withUnsafeBytes { rawBuffer in
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
-            for i in 0..<sampleCount {
-                let lo = UInt16(bytes[i * 2])
-                let hi = UInt16(bytes[i * 2 + 1])
-                let sample = Int16(bitPattern: lo | (hi << 8))
-                if abs(Int(sample)) >= 500 {
-                    loudSamples += 1
-                    if loudSamples >= 160 {
+            var activeFrames = 0
+
+            for frameIdx in 0..<frameCount {
+                let base = frameIdx * frameBytes
+                var sumSq: Double = 0
+                var peak = 0
+
+                for i in 0..<frameSamples {
+                    let offset = base + i * 2
+                    let lo = UInt16(bytes[offset])
+                    let hi = UInt16(bytes[offset + 1])
+                    let sample = Int(Int16(bitPattern: lo | (hi << 8)))
+                    let absSample = abs(sample)
+                    if absSample > peak { peak = absSample }
+                    let norm = Double(sample) / 32768.0
+                    sumSq += norm * norm
+                }
+
+                let rms = sqrt(sumSq / Double(frameSamples))
+                if rms >= minFrameRMS && peak >= minFramePeak {
+                    activeFrames += 1
+                    if activeFrames >= requiredActiveFrames {
                         return true
                     }
                 }
@@ -40,18 +65,21 @@ public enum ASRFailoverExecutor {
         fullPCM: Data,
         remainingPCM: Data,
         primaryStreamingSession: StreamingASRSession?,
+        hotwords: [String] = [],
         onSwitchingProvider: (@Sendable (String) -> Void)? = nil,
         streamFinisher: (StreamingASRSession, Data) async throws -> String = { session, tail in
             try await session.finish(finalPCM: tail)
         },
-        bufferedRunner: (ASRProfile, Data) async throws -> String = { profile, pcm in
-            let client = HTTPASRClient()
-            return try await client.transcribe(pcmData: pcm, profile: profile)
-        }
+        bufferedRunner: ((ASRProfile, Data) async throws -> String)? = nil
     ) async throws -> ASRTranscriptionResult {
         let candidates = profiles.filter { $0.enabled && $0.hasValidCredentials }
         guard !candidates.isEmpty else {
             throw ASRError.missingCredentials
+        }
+
+        let runBuffered: (ASRProfile, Data) async throws -> String = bufferedRunner ?? { profile, pcm in
+            let client = HTTPASRClient()
+            return try await client.transcribe(pcmData: pcm, profile: profile, hotwords: hotwords)
         }
 
         var lastError: Error = ASRError.missingCredentials
@@ -66,7 +94,7 @@ public enum ASRFailoverExecutor {
                 if index == 0, let session = primaryStreamingSession {
                     rawText = try await streamFinisher(session, remainingPCM)
                 } else {
-                    rawText = try await bufferedRunner(profile, fullPCM)
+                    rawText = try await runBuffered(profile, fullPCM)
                 }
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty && hasAudibleSpeech(fullPCM) {
@@ -75,7 +103,7 @@ public enum ASRFailoverExecutor {
                         continue
                     } else if index == 0, primaryStreamingSession != nil {
                         NSLog("[DotSay] Single streaming ASR '%@' returned empty text for audible speech; replaying full PCM once.", profile.name)
-                        let replayed = try await bufferedRunner(profile, fullPCM).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let replayed = try await runBuffered(profile, fullPCM).trimmingCharacters(in: .whitespacesAndNewlines)
                         return ASRTranscriptionResult(
                             text: replayed,
                             providerName: profile.name,

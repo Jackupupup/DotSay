@@ -50,29 +50,46 @@ public enum PostPasteEditDiff {
         guard !source.isEmpty, !target.isEmpty, source != target else { return nil }
         guard source.count >= 2, source.count <= 24, target.count <= 24 else { return nil }
         guard !source.contains(where: { $0.isNewline }), !target.contains(where: { $0.isNewline }) else { return nil }
-        guard !isPurePunctuationOrWhitespace(source) else { return nil }
+        guard !isPurePunctuationOrWhitespace(source), !isPurePunctuationOrWhitespace(target) else { return nil }
+        guard !containsDisallowedTargetPunctuation(target: target, source: source) else { return nil }
 
         if original.count > 12 && source.count > Int(Double(original.count) * 0.6) {
+            return nil
+        }
+
+        // If the entire pasted text was replaced with zero shared prefix/suffix (for example,
+        // user deleted a short utterance and an input placeholder or brand-new text appeared),
+        // only accept it when it clearly looks like a phonetic/brand correction.
+        let isTotalReplacement = (prefixLen == 0 && suffixLen == 0)
+        if isTotalReplacement && !shouldLearnImmediately(source: source, target: target) {
             return nil
         }
 
         return (source, target)
     }
 
-    /// Returns true when the correction looks like a genuine homophone/phonetic/brand-term fix
-    /// worth remembering immediately; unrelated edits (e.g. slips like 键盘→胶囊) require repeat confirmation.
+    /// Returns true when the correction looks like a genuine homophone/phonetic/spelling fix
+    /// worth remembering immediately; unrelated wording edits (e.g. 分支→main, 键盘→胶囊, bot→bug)
+    /// are never learned on the first edit and require repeated identical confirmation.
     public static func shouldLearnImmediately(source: String, target: String) -> Bool {
         let srcHasASCII = containsASCIIAlnum(source)
         let dstHasASCII = containsASCIIAlnum(target)
 
-        if dstHasASCII && !srcHasASCII && source.count <= 8 {
-            return true
+        // CJK -> ASCII: only learn immediately if the Chinese source is a genuine phonetic transliteration
+        // of the English target (e.g. 欧卡→Orca, 杰米尼→Gemini), NOT semantic/wording swaps like 分支→main.
+        if dstHasASCII && !srcHasASCII {
+            guard source.count <= 8 else { return false }
+            let pyS = foldPhonetic(toToneStrippedPinyin(source))
+            let asciiT = foldPhonetic(asciiLettersOnly(target))
+            guard pyS.count >= 2, asciiT.count >= 2 else { return false }
+            return normalizedSimilarity(pyS, asciiT) >= 0.60
         }
 
+        // ASCII -> ASCII: immediate only for casing fixes or close spelling/ASR approximations (>= 0.55).
         if srcHasASCII && dstHasASCII {
             let s = source.lowercased()
             let t = target.lowercased()
-            return s == t || s.first == t.first || normalizedSimilarity(s, t) >= 0.40
+            return s == t || normalizedSimilarity(s, t) >= 0.55
         }
 
         if isPureCJK(source) && isPureCJK(target) {
@@ -84,6 +101,31 @@ public enum PostPasteEditDiff {
         }
 
         return false
+    }
+
+    private static func asciiLettersOnly(_ value: String) -> String {
+        value.lowercased().filter { $0 >= "a" && $0 <= "z" }
+    }
+
+    /// Folds common English-to-Pinyin phonetic equivalents so transliterations compare accurately.
+    private static func foldPhonetic(_ value: String) -> String {
+        var s = value.lowercased()
+        let replacements: [(String, String)] = [
+            ("ph", "f"),
+            ("zh", "z"),
+            ("ch", "c"),
+            ("sh", "s"),
+            ("ee", "i"),
+            ("oo", "u"),
+            ("k", "c"),
+            ("q", "c"),
+            ("j", "g"),
+            ("x", "s")
+        ]
+        for (from, to) in replacements {
+            s = s.replacingOccurrences(of: from, with: to)
+        }
+        return s
     }
 
     private static func containsASCIIAlnum(_ value: String) -> Bool {
@@ -147,6 +189,21 @@ public enum PostPasteEditDiff {
                 || CharacterSet.symbols.contains($0)
         }
     }
+
+    /// Rejects UI placeholder hints or full clause replacements containing sentence punctuation / @ prompts
+    /// when those characters were not present in the original source span.
+    private static func containsDisallowedTargetPunctuation(target: String, source: String) -> Bool {
+        let disallowed: Set<Character> = [
+            "，", "。", "？", "！", "、", "：", "；", "…",
+            ",", "?", "!", ";", "@"
+        ]
+        for ch in target where disallowed.contains(ch) {
+            if !source.contains(ch) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -160,14 +217,16 @@ public final class PostPasteEditLearner {
     private var targetPID: pid_t = 0
     private var targetElement: AXUIElement?
     private var pastedText: String = ""
+    private var placeholderText: String?
     private var prefixAnchor: String = ""
     private var suffixAnchor: String = ""
     private var lastObservedRegion: String = ""
     private var lastNonEmptyEditedRegion: String = ""
     private var lastChangeAt: Date?
     private var onLearned: ((String, String) -> Void)?
-    // Intentionally preserved across cancel() so unrelated edits require 2 identical occurrences across dictations
+    // Intentionally preserved across cancel() so unrelated edits require 3 identical occurrences across dictations
     private var pendingCandidates: [String: Int] = [:]
+    private static let maxPendingCandidates = 100
 
     public init() {}
 
@@ -191,6 +250,7 @@ public final class PostPasteEditLearner {
         lastObservedRegion = ""
         lastNonEmptyEditedRegion = ""
         pastedText = ""
+        placeholderText = nil
         prefixAnchor = ""
         suffixAnchor = ""
     }
@@ -206,7 +266,7 @@ public final class PostPasteEditLearner {
            let currentValue = AXTextReader.readText(of: element),
            let editedRegion = extractRegion(from: currentValue) {
             let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty && (placeholderText == nil || trimmed != placeholderText) {
                 lastNonEmptyEditedRegion = editedRegion
             }
         }
@@ -278,6 +338,7 @@ public final class PostPasteEditLearner {
                 self.targetPID = pid
                 self.targetElement = chosenElement
                 self.pastedText = matchedText
+                self.placeholderText = AXTextReader.placeholderText(of: chosenElement)
                 self.prefixAnchor = String(prefixSlice.suffix(16))
                 self.suffixAnchor = String(suffixSlice.prefix(16))
                 self.lastObservedRegion = matchedText
@@ -304,7 +365,7 @@ public final class PostPasteEditLearner {
         if let currentValue = AXTextReader.readText(of: element),
            let editedRegion = extractRegion(from: currentValue) {
             let trimmed = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty && (placeholderText == nil || trimmed != placeholderText) {
                 lastNonEmptyEditedRegion = editedRegion
             }
         }
@@ -317,8 +378,9 @@ public final class PostPasteEditLearner {
             let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == self.targetPID
             let currentText = self.targetElement.flatMap { AXTextReader.readText(of: $0) }
             let trimmedNow = currentText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isClearedOrPlaceholder = trimmedNow.isEmpty || (self.placeholderText != nil && trimmedNow == self.placeholderText)
 
-            if !sameApp || trimmedNow.isEmpty {
+            if !sameApp || isClearedOrPlaceholder {
                 self.finalizeFromLastNonEmpty()
             }
         }
@@ -339,7 +401,7 @@ public final class PostPasteEditLearner {
         }
 
         let trimmedFull = currentValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedFull.isEmpty {
+        if trimmedFull.isEmpty || (placeholderText != nil && trimmedFull == placeholderText) {
             finalizeFromLastNonEmpty()
             return
         }
@@ -350,6 +412,10 @@ public final class PostPasteEditLearner {
         }
 
         let trimmedRegion = editedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if placeholderText != nil && trimmedRegion == placeholderText {
+            finalizeFromLastNonEmpty()
+            return
+        }
         if !trimmedRegion.isEmpty {
             lastNonEmptyEditedRegion = editedRegion
         }
@@ -382,13 +448,16 @@ public final class PostPasteEditLearner {
             } else {
                 let key = "\(learned.source.lowercased())\u{1F}\(learned.target)"
                 let nextCount = (pendingCandidates[key] ?? 0) + 1
-                if nextCount >= 2 {
+                if nextCount >= 3 {
                     pendingCandidates.removeValue(forKey: key)
                     Self.logger.notice("Learned repeated replacement (srcLen=\(learned.source.count, privacy: .public) dstLen=\(learned.target.count, privacy: .public))")
                     callback?(learned.source, learned.target)
                 } else {
+                    if pendingCandidates.count >= Self.maxPendingCandidates && pendingCandidates[key] == nil {
+                        pendingCandidates.removeAll()
+                    }
                     pendingCandidates[key] = nextCount
-                    Self.logger.debug("Deferred non-similar edit (count=1)")
+                    Self.logger.debug("Deferred non-similar edit (count=\(nextCount, privacy: .public)/3)")
                 }
             }
         } else {
