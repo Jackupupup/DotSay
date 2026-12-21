@@ -325,4 +325,30 @@ struct ConfigStoreTests {
         #expect(LLMError.httpError(statusCode: 404, message: "missing").errorDescription == "404 模型或接口地址不存在")
         #expect(LLMError.httpError(statusCode: 429, message: "rate").errorDescription == "429 请求触发限流或额度不足")
     }
+
+    @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingCustomPrompt() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DotSayTests-PromptMig-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        for (idx, legacyPrompt) in LLMConfig.legacyDefaultSystemPrompts.enumerated() {
+            var cfg = AppConfig()
+            cfg.llmPipeline.systemPrompt = legacyPrompt
+            let url = tempDir.appendingPathComponent("legacy-\(idx).json", isDirectory: false)
+            let data = try JSONEncoder().encode(cfg)
+            try data.write(to: url)
+
+            let reloaded = ConfigStore(fileURL: url)
+            #expect(reloaded.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
+        }
+
+        // Custom user prompt must NEVER be overwritten
+        var customCfg = AppConfig()
+        customCfg.llmPipeline.systemPrompt = "我的自定义校对提示词"
+        let customURL = tempDir.appendingPathComponent("custom.json", isDirectory: false)
+        try JSONEncoder().encode(customCfg).write(to: customURL)
+        let reloadedCustom = ConfigStore(fileURL: customURL)
+        #expect(reloadedCustom.config.llmPipeline.systemPrompt == "我的自定义校对提示词")
+    }
 }

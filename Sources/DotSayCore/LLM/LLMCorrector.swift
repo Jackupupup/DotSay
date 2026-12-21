@@ -194,7 +194,8 @@ public final class LLMCorrector {
                 let output = try await runner(userMessage, profile, pipeline.systemPrompt)
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
-                    let safeOutput = sanitizeContextLeak(output: trimmed, rawText: text, context: context)
+                    let contextSafe = sanitizeContextLeak(output: trimmed, rawText: text, context: context)
+                    let safeOutput = sanitizeOverDeletion(output: contextSafe, rawText: text)
                     return LLMCorrectionResult(
                         text: safeOutput,
                         providerName: profile.name,
@@ -254,6 +255,228 @@ public final class LLMCorrector {
             return rawText
         }
         return output
+    }
+
+    private struct SemanticUnit: Equatable {
+        let text: String
+        let isASCIIWord: Bool
+    }
+
+    private static let chineseInterjectionScalars: Set<UnicodeScalar> = [
+        "嗯", "呃", "啊", "哦", "哎", "诶", "唉"
+    ]
+
+    private static let englishFillerWords: Set<String> = [
+        "um", "uh", "er", "ah", "oh", "hmm", "mmhmm"
+    ]
+
+    private static let chineseNumeralScalars: Set<UnicodeScalar> = [
+        "零", "〇", "一", "二", "三", "四", "五", "六", "七", "八", "九",
+        "十", "百", "千", "万", "亿", "两", "几", "分", "之", "点", "正", "负"
+    ]
+
+    /// Guards against the LLM aggressively deleting meaningful words or whole clauses
+    /// (for example, swallowing a trailing instruction like "只读告诉我").
+    /// When over-deletion is detected, falls back to `rawText` so user content is never lost.
+    public static func sanitizeOverDeletion(output: String, rawText: String) -> String {
+        let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRaw = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOutput.isEmpty, !trimmedRaw.isEmpty, trimmedOutput != trimmedRaw else {
+            return output
+        }
+
+        let rawUnits = semanticUnits(of: trimmedRaw)
+        guard !rawUnits.isEmpty else { return output }
+
+        let outUnits = semanticUnits(of: trimmedOutput)
+        if outUnits.isEmpty {
+            NSLog("[DotSay] LLM output rejected for over-deletion (rawUnits=%d, outUnits=0); falling back to raw ASR text.", rawUnits.count)
+            return rawText
+        }
+
+        let n = rawUnits.count
+        let m = outUnits.count
+
+        // Fast fallback for unusually long dictations to keep latency negligible.
+        if n * m > 400_000 {
+            let outCoverage = outUnits.reduce(0) { $0 + replacementCoverage(of: $1) }
+            if n >= 6 && (n - outCoverage) >= 4 && Double(outCoverage) / Double(n) < 0.78 {
+                NSLog("[DotSay] LLM output rejected for over-deletion (large text rawUnits=%d, outCoverage=%d); falling back to raw ASR text.", n, outCoverage)
+                return rawText
+            }
+            return output
+        }
+
+        let anchors = lcsAnchors(rawUnits, outUnits)
+        var extendedAnchors: [(Int, Int)] = [(-1, -1)]
+        extendedAnchors.append(contentsOf: anchors)
+        extendedAnchors.append((n, m))
+
+        var totalHarmfulDrop = 0
+
+        for idx in 0..<(extendedAnchors.count - 1) {
+            let prev = extendedAnchors[idx]
+            let next = extendedAnchors[idx + 1]
+            let rStart = prev.0 + 1
+            let rEnd = next.0
+            let oStart = prev.1 + 1
+            let oEnd = next.1
+
+            guard rEnd > rStart else { continue }
+            let rawSlice = Array(rawUnits[rStart..<rEnd])
+            let outSlice = oEnd > oStart ? Array(outUnits[oStart..<oEnd]) : []
+
+            if isNumeralConversion(rawSlice: rawSlice, outSlice: outSlice) {
+                continue
+            }
+            if outSlice.isEmpty && isAdjacentStutter(rawSlice: rawSlice, start: rStart, end: rEnd, in: rawUnits) {
+                continue
+            }
+
+            let outCoverage = outSlice.reduce(0) { $0 + replacementCoverage(of: $1) }
+            let netDrop = rawSlice.count - outCoverage
+            guard netDrop > 0 else { continue }
+
+            totalHarmfulDrop += netDrop
+
+            let isBoundary = (rStart == 0 || rEnd == n)
+            if isBoundary && ((outSlice.isEmpty && netDrop >= 3) || netDrop >= 4) {
+                NSLog("[DotSay] LLM output rejected for boundary over-deletion (netDrop=%d, rawUnits=%d, outUnits=%d); falling back to raw ASR text.", netDrop, n, m)
+                return rawText
+            }
+            if !isBoundary && netDrop >= 5 {
+                NSLog("[DotSay] LLM output rejected for middle over-deletion (netDrop=%d, rawUnits=%d, outUnits=%d); falling back to raw ASR text.", netDrop, n, m)
+                return rawText
+            }
+        }
+
+        if n >= 6 && totalHarmfulDrop >= 4 && Double(n - totalHarmfulDrop) / Double(n) < 0.78 {
+            NSLog("[DotSay] LLM output rejected for cumulative over-deletion (dropped=%d, rawUnits=%d, outUnits=%d); falling back to raw ASR text.", totalHarmfulDrop, n, m)
+            return rawText
+        }
+
+        return output
+    }
+
+    private static func semanticUnits(of text: String) -> [SemanticUnit] {
+        let skipSet = CharacterSet.punctuationCharacters
+            .union(.whitespacesAndNewlines)
+            .union(.symbols)
+
+        var units: [SemanticUnit] = []
+        var asciiBuffer = ""
+
+        func flushASCII() {
+            guard !asciiBuffer.isEmpty else { return }
+            if !englishFillerWords.contains(asciiBuffer) {
+                units.append(SemanticUnit(text: asciiBuffer, isASCIIWord: true))
+            }
+            asciiBuffer.removeAll(keepingCapacity: true)
+        }
+
+        for scalar in text.lowercased().unicodeScalars {
+            let v = scalar.value
+            let isASCIIAlphaNum = (v >= 97 && v <= 122) || (v >= 48 && v <= 57)
+            if isASCIIAlphaNum {
+                asciiBuffer.unicodeScalars.append(scalar)
+                continue
+            }
+            flushASCII()
+            if skipSet.contains(scalar) || chineseInterjectionScalars.contains(scalar) {
+                continue
+            }
+            units.append(SemanticUnit(text: String(scalar), isASCIIWord: false))
+        }
+        flushASCII()
+        return units
+    }
+
+    private static func replacementCoverage(of unit: SemanticUnit) -> Int {
+        guard unit.isASCIIWord else { return 1 }
+        if unit.text.count <= 3 {
+            return max(1, unit.text.count)
+        }
+        return max(1, (unit.text.count + 1) / 2)
+    }
+
+    private static func lcsAnchors(_ a: [SemanticUnit], _ b: [SemanticUnit]) -> [(Int, Int)] {
+        let n = a.count
+        let m = b.count
+        let stride = m + 1
+        var dp = Array(repeating: 0, count: (n + 1) * stride)
+
+        for i in 1...n {
+            let rowOffset = i * stride
+            let prevRowOffset = (i - 1) * stride
+            let ai = a[i - 1]
+            for j in 1...m {
+                if ai == b[j - 1] {
+                    dp[rowOffset + j] = dp[prevRowOffset + (j - 1)] + 1
+                } else {
+                    let up = dp[prevRowOffset + j]
+                    let left = dp[rowOffset + (j - 1)]
+                    dp[rowOffset + j] = up >= left ? up : left
+                }
+            }
+        }
+
+        var anchors: [(Int, Int)] = []
+        anchors.reserveCapacity(dp[n * stride + m])
+        var i = n
+        var j = m
+        while i > 0 && j > 0 {
+            if dp[(i - 1) * stride + j] == dp[i * stride + j] {
+                i -= 1
+            } else if dp[i * stride + (j - 1)] == dp[i * stride + j] {
+                j -= 1
+            } else {
+                anchors.append((i - 1, j - 1))
+                i -= 1
+                j -= 1
+            }
+        }
+        anchors.reverse()
+        return anchors
+    }
+
+    private static func isNumeralConversion(rawSlice: [SemanticUnit], outSlice: [SemanticUnit]) -> Bool {
+        guard !outSlice.isEmpty else { return false }
+        let outHasDigits = outSlice.contains { unit in
+            unit.text.unicodeScalars.contains { $0.value >= 48 && $0.value <= 57 }
+        }
+        guard outHasDigits else { return false }
+
+        return rawSlice.allSatisfy { unit in
+            if unit.isASCIIWord {
+                return unit.text.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            }
+            return unit.text.unicodeScalars.allSatisfy { chineseNumeralScalars.contains($0) }
+        }
+    }
+
+    private static func isAdjacentStutter(
+        rawSlice: [SemanticUnit],
+        start: Int,
+        end: Int,
+        in rawUnits: [SemanticUnit]
+    ) -> Bool {
+        let len = rawSlice.count
+        guard len > 0 else { return false }
+
+        // Single repeated character/word matching an immediate neighbor (e.g. "我我我想去" -> "我想去")
+        if let first = rawSlice.first, rawSlice.allSatisfy({ $0 == first }) {
+            if start > 0 && rawUnits[start - 1] == first { return true }
+            if end < rawUnits.count && rawUnits[end] == first { return true }
+        }
+
+        // Exact repeated phrase immediately before or after (e.g. "这个这个文件" -> "这个文件")
+        if start >= len && Array(rawUnits[(start - len)..<start]) == rawSlice {
+            return true
+        }
+        if end + len <= rawUnits.count && Array(rawUnits[end..<(end + len)]) == rawSlice {
+            return true
+        }
+        return false
     }
 
     public func correct(

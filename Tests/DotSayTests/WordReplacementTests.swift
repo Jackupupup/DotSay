@@ -151,4 +151,60 @@ struct WordReplacementTests {
         // Normal correction not leaked from context -> preserved
         #expect(LLMCorrector.sanitizeContextLeak(output: "识别率下降了", rawText: "识别人就下降了。", context: ctx) == "识别率下降了")
     }
+
+    @Test func llmSanitizeOverDeletionBlocksSwallowedClausesAndAllowsConservativeProofreading() {
+        // Real swallowed-tail incidents MUST fall back to raw ASR text
+        let raw1 = "我是不是本地还有一次修改没有同步到云端，只读告诉我。"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "我是不是本地还有一次修改没有同步到云端？", rawText: raw1) == raw1)
+
+        let raw2 = "我是不是本地还有一次修改没有同步到云端制度，告诉我。"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "我是不是本地还有一次修改没有同步到云端？", rawText: raw2) == raw2)
+
+        // Swallowed tail combined with an adjacent typo fix MUST still be caught
+        let raw3 = "我是不是本地还有一次修改没有同步到云段，只读告诉我。"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "我是不是本地还有一次修改没有同步到云端？", rawText: raw3) == raw3)
+
+        let raw4 = "行吧，我知道了，我现在。和你的。"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "行吧，我知道了。", rawText: raw4) == raw4)
+
+        // Mixed CJK + English trailing instruction swallowed
+        let raw5 = "把 main 合并一下，不要 push"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "把 main 合并一下", rawText: raw5) == raw5)
+
+        // Leading or middle clause swallowed
+        let raw6 = "只读模式检查一下，我是不是有未同步的修改"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "我是不是有未同步的修改", rawText: raw6) == raw6)
+
+        let raw7 = "你帮我查一下日志，只读不要改文件，然后告诉我结果"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "你帮我查一下日志，然后告诉我结果", rawText: raw7) == raw7)
+
+        // Wiping substantive speech down to filler
+        let raw8 = "帮我查一下"
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "嗯。", rawText: raw8) == raw8)
+
+        // Valid conservative proofreading: pure interjections & punctuation cleanup MUST be preserved
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "帮我查一下日志", rawText: "嗯，呃，帮我查一下日志。") == "帮我查一下日志")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "没事了", rawText: "没事了啊。") == "没事了")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "就取关掉了，想不到", rawText: "就取关掉了，哎，想不到。") == "就取关掉了，想不到")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "Please open Cursor", rawText: "Um, uh, please open Cursor.") == "Please open Cursor")
+
+        // Valid homophone & CJK<->English tech-term fixes MUST be preserved
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "选带核显的处理器", rawText: "选带和弦的处理器") == "选带核显的处理器")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "帮我打开Antigravity", rawText: "帮我打开安提格拉维提") == "帮我打开Antigravity")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "调用API接口", rawText: "调用艾皮艾接口") == "调用API接口")
+        #expect(LLMCorrector.sanitizeOverDeletion(
+            output: "包括这段话，你看也有 Orca 的对话框文字",
+            rawText: "包括这段话，你看也有 Oracle 的对话框文字。"
+        ) == "包括这段话，你看也有 Orca 的对话框文字")
+        #expect(LLMCorrector.sanitizeOverDeletion(
+            output: "然后我的 README 里面要写上优势",
+            rawText: "然后我的 reading read me 里面要写上优势。"
+        ) == "然后我的 README 里面要写上优势")
+
+        // Valid numeral normalization & exact stutter deduplication MUST be preserved
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "一共25%", rawText: "一共百分之二十五。") == "一共25%")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "2026年12月21号", rawText: "二零二六年十二月二十一号") == "2026年12月21号")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "我想去北京", rawText: "我我我想去北京。") == "我想去北京")
+        #expect(LLMCorrector.sanitizeOverDeletion(output: "这个文件帮我打开", rawText: "这个这个文件帮我打开。") == "这个文件帮我打开")
+    }
 }

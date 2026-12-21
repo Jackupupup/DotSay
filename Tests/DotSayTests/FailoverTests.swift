@@ -96,6 +96,17 @@ struct FailoverTests {
         )
         #expect(allDown.text == "原始文本")
         #expect(allDown.allFailed == true)
+
+        let rawWithInstruction = "我是不是本地还有一次修改没有同步到云端，只读告诉我。"
+        let overDeleted = await LLMCorrector.correctWithFailover(
+            text: rawWithInstruction,
+            pipeline: pipeline,
+            runner: { _, _, _ in
+                return "我是不是本地还有一次修改没有同步到云端？"
+            }
+        )
+        #expect(overDeleted.text == rawWithInstruction)
+        #expect(overDeleted.allFailed == false)
     }
 
     private func makeTonePCM(sampleCount: Int, amplitude: Int16 = 4000) -> Data {

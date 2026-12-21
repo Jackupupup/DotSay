@@ -444,7 +444,7 @@ public struct SettingsView: View {
             }
             TextEditor(text: binding(\.llmPipeline.systemPrompt))
                 .font(.system(size: 11.5))
-                .frame(height: 82)
+                .frame(height: 98)
                 .padding(2)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(
