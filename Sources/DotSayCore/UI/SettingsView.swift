@@ -1037,9 +1037,15 @@ public struct SettingsView: View {
                 Toggle("无输入框时自动复制到剪贴板", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
             }
 
-            Section("智能上下文") {
+            Section {
                 Toggle("包含活动应用名称", isOn: binding(\.behavior.includeAppContext))
                 Toggle("包含光标前后文本", isOn: binding(\.behavior.includeCursorContext))
+            } header: {
+                Text("智能上下文")
+            } footer: {
+                Text("开启后，AI 润色时会附带当前应用名或光标前后文本（默认关闭；自动跳过密码框、密码管理器、终端及 .env 等敏感窗口）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("系统权限") {

@@ -10,7 +10,7 @@ public enum LLMError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingCredentials: return "尚未配置 AI 纠错 API 凭据"
-        case .invalidBaseURL(let url): return "无效的 Base URL：\(url)"
+        case .invalidBaseURL(let url): return "无效或非 HTTPS 的 Base URL：\(url)"
         case .httpError(let status, let msg):
             let lower = msg.lowercased()
             switch status {
@@ -49,6 +49,7 @@ public struct LLMCorrectionResult: Equatable, Sendable {
 }
 
 public final class LLMCorrector {
+    private static let sharedRedirectDelegate = SecureRedirectDelegate()
     static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
@@ -57,7 +58,7 @@ public final class LLMCorrector {
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 15
         cfg.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: sharedRedirectDelegate, delegateQueue: nil)
     }()
 
     let session: URLSession
@@ -67,46 +68,19 @@ public final class LLMCorrector {
     }
 
     public static func completionsURL(from baseURL: String) -> URL? {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix("/chat/completions") {
-            return URL(string: trimmed)
-        }
-        return URL(string: trimmed + "/chat/completions")
+        EndpointValidator.validatedHTTPSURL(from: baseURL, appendingSuffixIfNeeded: "/chat/completions")
     }
 
     public static func anthropicMessagesURL(from baseURL: String) -> URL? {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix("/messages") {
-            return URL(string: trimmed)
-        }
-        return URL(string: trimmed + "/messages")
+        EndpointValidator.validatedHTTPSURL(from: baseURL, appendingSuffixIfNeeded: "/messages")
     }
 
     public static func modelsListURL(from baseURL: String) -> URL? {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        if trimmed.hasSuffix("/chat/completions") {
-            trimmed = String(trimmed.dropLast("/chat/completions".count))
-        } else if trimmed.hasSuffix("/messages") {
-            trimmed = String(trimmed.dropLast("/messages".count))
-        } else if trimmed.hasSuffix("/audio/transcriptions") {
-            trimmed = String(trimmed.dropLast("/audio/transcriptions".count))
-        }
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix("/models") {
-            return URL(string: trimmed)
-        }
-        return URL(string: trimmed + "/models")
+        EndpointValidator.validatedHTTPSURL(
+            from: baseURL,
+            appendingSuffixIfNeeded: "/models",
+            stripSuffixesBeforeAppend: ["/chat/completions", "/messages", "/audio/transcriptions"]
+        )
     }
 
     public static func isAnthropicRequest(preset: LLMPreset, baseURL: String) -> Bool {
@@ -143,7 +117,7 @@ public final class LLMCorrector {
         do {
             (data, response) = try await Self.sharedSession.data(for: request)
         } catch {
-            throw LLMError.networkError(error.localizedDescription)
+            throw LLMError.networkError(LogSanitizer.redactSecrets(in: error.localizedDescription))
         }
 
         guard let http = response as? HTTPURLResponse else {
@@ -151,7 +125,8 @@ public final class LLMCorrector {
         }
         guard (200...299).contains(http.statusCode) else {
             let bodyText = String(data: data, encoding: .utf8) ?? ""
-            throw LLMError.httpError(statusCode: http.statusCode, message: String(bodyText.prefix(160)))
+            let brief = LogSanitizer.redactSecrets(in: String(bodyText.prefix(160)))
+            throw LLMError.httpError(statusCode: http.statusCode, message: brief)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -228,7 +203,7 @@ public final class LLMCorrector {
                     )
                 }
             } catch {
-                NSLog("[DotSay] LLM profile '%@' failed: %@", profile.name, String(describing: error))
+                NSLog("[DotSay] LLM profile '%@' failed: %@", profile.name, LogSanitizer.safeErrorSummary(error))
             }
         }
 
@@ -331,7 +306,7 @@ public final class LLMCorrector {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw LLMError.networkError(error.localizedDescription)
+            throw LLMError.networkError(LogSanitizer.redactSecrets(in: error.localizedDescription))
         }
 
         guard let http = response as? HTTPURLResponse else {
@@ -340,7 +315,7 @@ public final class LLMCorrector {
 
         guard (200...299).contains(http.statusCode) else {
             let bodyText = String(data: data, encoding: .utf8) ?? ""
-            let brief = String(bodyText.prefix(200))
+            let brief = LogSanitizer.redactSecrets(in: String(bodyText.prefix(200)))
             throw LLMError.httpError(statusCode: http.statusCode, message: brief)
         }
 
@@ -387,7 +362,7 @@ public final class LLMCorrector {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw LLMError.networkError(error.localizedDescription)
+            throw LLMError.networkError(LogSanitizer.redactSecrets(in: error.localizedDescription))
         }
 
         guard let http = response as? HTTPURLResponse else {
@@ -395,7 +370,8 @@ public final class LLMCorrector {
         }
         guard (200...299).contains(http.statusCode) else {
             let bodyText = String(data: data, encoding: .utf8) ?? ""
-            throw LLMError.httpError(statusCode: http.statusCode, message: String(bodyText.prefix(200)))
+            let brief = LogSanitizer.redactSecrets(in: String(bodyText.prefix(200)))
+            throw LLMError.httpError(statusCode: http.statusCode, message: brief)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

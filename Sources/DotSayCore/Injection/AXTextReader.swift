@@ -42,6 +42,60 @@ public enum AXTextReader {
         return role
     }
 
+    public static func subroleName(of element: AXUIElement) -> String? {
+        var subroleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+              let subrole = subroleRef as? String else {
+            return nil
+        }
+        return subrole
+    }
+
+    public static func isSecureTextField(_ element: AXUIElement) -> Bool {
+        var current: AXUIElement? = element
+        for _ in 0..<3 {
+            guard let el = current else { break }
+            if subroleName(of: el) == (kAXSecureTextFieldSubrole as String) {
+                return true
+            }
+            if roleName(of: el).lowercased().contains("secure") {
+                return true
+            }
+            current = copyAXElement(from: el, attribute: kAXParentAttribute as CFString)
+        }
+        return false
+    }
+
+    public static func focusedWindowTitle(for pid: pid_t?) -> String? {
+        guard let pid = pid, pid > 0 else { return nil }
+        let axApp = AXUIElementCreateApplication(pid)
+        guard let window = copyAXElement(from: axApp, attribute: kAXFocusedWindowAttribute as CFString) else {
+            return nil
+        }
+        var parts: [String] = []
+        var titleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
+           let title = titleRef as? String, !title.isEmpty {
+            parts.append(title)
+        }
+        var docRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, kAXDocumentAttribute as CFString, &docRef) == .success,
+           let doc = docRef as? String, !doc.isEmpty {
+            parts.append(doc)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    public static func isTerminalBundleID(_ bundleID: String?) -> Bool {
+        let lower = bundleID?.lowercased() ?? ""
+        guard !lower.isEmpty else { return false }
+        let terminalHints = [
+            "terminal", "iterm", "warp", "ghostty", "alacritty",
+            "kitty", "wezterm", "hyper", "tabby", "rio", "termius", "securecrt"
+        ]
+        return terminalHints.contains(where: { lower.contains($0) })
+    }
+
     /// Walks up parent elements when Chromium/Electron focuses an inner text leaf or wrapper node.
     public static func resolveEditableContainer(from element: AXUIElement) -> AXUIElement {
         let preferredRoles: Set<String> = [
@@ -94,10 +148,9 @@ public enum AXTextReader {
 
         let bundleID = frontApp?.bundleIdentifier?.lowercased() ?? ""
         let alwaysEditableHints = [
-            "terminal", "iterm", "warp", "ghostty", "alacritty",
-            "kitty", "wezterm", "zed", "jetbrains", "xcode"
+            "zed", "jetbrains", "xcode"
         ]
-        if alwaysEditableHints.contains(where: { bundleID.contains($0) }) {
+        if isTerminalBundleID(bundleID) || alwaysEditableHints.contains(where: { bundleID.contains($0) }) {
             return true
         }
 

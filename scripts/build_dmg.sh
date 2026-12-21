@@ -25,8 +25,9 @@ mkdir -p "$STAGE_DIR"
 cp -R "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-echo "[2/4] Re-signing staged app with ad-hoc signature (strips personal developer cert)..."
-codesign --force --sign - --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
+echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."
+ENTITLEMENTS_PATH="$PROJECT_DIR/Resources/DotSay.entitlements"
+codesign --force --options runtime --entitlements "$ENTITLEMENTS_PATH" --sign - --identifier "$BUNDLE_ID" "$STAGE_DIR/$APP_NAME.app"
 codesign --verify --verbose=2 "$STAGE_DIR/$APP_NAME.app"
 
 cat > "$STAGE_DIR/首次打开说明.txt" <<'EOF'

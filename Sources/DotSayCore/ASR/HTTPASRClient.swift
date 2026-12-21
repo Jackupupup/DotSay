@@ -1,6 +1,7 @@
 import Foundation
 
 public final class HTTPASRClient {
+    private static let sharedRedirectDelegate = SecureRedirectDelegate()
     static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
@@ -9,7 +10,7 @@ public final class HTTPASRClient {
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 30
         cfg.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: sharedRedirectDelegate, delegateQueue: nil)
     }()
 
     let session: URLSession
@@ -52,15 +53,7 @@ public final class HTTPASRClient {
     }
 
     public static func deepseekASRURL(from baseURL: String) -> URL? {
-        var trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix("/tools/asr") {
-            return URL(string: trimmed)
-        }
-        return URL(string: trimmed + "/tools/asr")
+        EndpointValidator.validatedHTTPSURL(from: baseURL, appendingSuffixIfNeeded: "/tools/asr")
     }
 
     private func transcribeDeepSeekASR(wavData: Data, profile: ASRProfile) async throws -> String {
@@ -86,7 +79,8 @@ public final class HTTPASRClient {
         let (data, response) = try await perform(request)
         guard (200...299).contains(response.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? ""
-            throw ASRError.serverError(code: UInt32(response.statusCode), message: String(msg.prefix(180)))
+            let brief = LogSanitizer.redactSecrets(in: String(msg.prefix(180)))
+            throw ASRError.serverError(code: UInt32(response.statusCode), message: brief)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -129,7 +123,8 @@ public final class HTTPASRClient {
         let (data, response) = try await perform(request)
         guard (200...299).contains(response.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? ""
-            throw ASRError.serverError(code: UInt32(response.statusCode), message: String(msg.prefix(180)))
+            let brief = LogSanitizer.redactSecrets(in: String(msg.prefix(180)))
+            throw ASRError.serverError(code: UInt32(response.statusCode), message: brief)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -176,7 +171,8 @@ public final class HTTPASRClient {
         let (data, response) = try await perform(request)
         guard (200...299).contains(response.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? ""
-            throw ASRError.serverError(code: UInt32(response.statusCode), message: String(msg.prefix(180)))
+            let brief = LogSanitizer.redactSecrets(in: String(msg.prefix(180)))
+            throw ASRError.serverError(code: UInt32(response.statusCode), message: brief)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -188,15 +184,7 @@ public final class HTTPASRClient {
     }
 
     private func normalizedEndpointURL(base: String, suffix: String) -> URL? {
-        var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasSuffix(suffix) {
-            return URL(string: trimmed)
-        }
-        return URL(string: trimmed + suffix)
+        EndpointValidator.validatedHTTPSURL(from: base, appendingSuffixIfNeeded: suffix)
     }
 
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -205,7 +193,7 @@ public final class HTTPASRClient {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw ASRError.connectionFailed(error.localizedDescription)
+            throw ASRError.connectionFailed(LogSanitizer.redactSecrets(in: error.localizedDescription))
         }
         guard let http = response as? HTTPURLResponse else {
             throw ASRError.connectionFailed("无效的 HTTP 响应")

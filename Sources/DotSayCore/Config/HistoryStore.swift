@@ -116,21 +116,13 @@ public final class HistoryStore: ObservableObject {
     }
 
     private func save() {
-        let fm = FileManager.default
-        let dir = fileURL.deletingLastPathComponent()
         do {
-            if !fm.fileExists(atPath: dir.path) {
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
-                    .posixPermissions: 0o700
-                ])
-            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted]
             let data = try encoder.encode(entries)
-            try data.write(to: fileURL, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try SecureFileWriter.writeAtomically(data, to: fileURL)
         } catch {
-            NSLog("[DotSay] Failed to save history: %@", String(describing: error))
+            NSLog("[DotSay] Failed to save history: %@", LogSanitizer.safeErrorSummary(error))
         }
     }
 }

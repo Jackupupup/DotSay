@@ -119,7 +119,7 @@ public enum ASRFailoverExecutor {
             } catch ASRError.cancelled {
                 throw ASRError.cancelled
             } catch {
-                NSLog("[DotSay] ASR profile '%@' failed: %@", profile.name, String(describing: error))
+                NSLog("[DotSay] ASR profile '%@' failed: %@", profile.name, LogSanitizer.safeErrorSummary(error))
                 lastError = error
             }
         }

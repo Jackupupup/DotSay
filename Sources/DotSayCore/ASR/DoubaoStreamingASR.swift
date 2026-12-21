@@ -387,6 +387,7 @@ public final class DoubaoSerialFrameSender: @unchecked Sendable {
 }
 
 public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Sendable {
+    private static let sharedRedirectDelegate = SecureRedirectDelegate()
     private static let sharedSession: URLSession = {
         let urlConfig = URLSessionConfiguration.ephemeral
         urlConfig.urlCache = nil
@@ -394,7 +395,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         urlConfig.httpShouldSetCookies = false
         urlConfig.timeoutIntervalForRequest = 10
         urlConfig.timeoutIntervalForResource = 120
-        return URLSession(configuration: urlConfig)
+        return URLSession(configuration: urlConfig, delegate: sharedRedirectDelegate, delegateQueue: nil)
     }()
 
     private let config: ASRConfig
@@ -462,7 +463,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         }
 
         let endpointString = config.doubaoEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: endpointString), url.scheme == "wss" || url.scheme == "ws" else {
+        guard let url = EndpointValidator.validatedWSSURL(from: endpointString) else {
             lock.lock()
             lastError = ASRError.invalidEndpoint(endpointString)
             isClosed = true
@@ -683,13 +684,13 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
                     }
                 }
             case .error(let code, let message):
-                fail(with: ASRError.serverError(code: code, message: message))
+                fail(with: ASRError.serverError(code: code, message: LogSanitizer.redactSecrets(in: message)))
             case .ignored:
                 break
             }
         } catch {
             // Keep listening on minor parse glitch; timeout handles stalls.
-            NSLog("[DotSay] Doubao frame parse warning: %@", String(describing: error))
+            NSLog("[DotSay] Doubao frame parse warning: %@", LogSanitizer.safeErrorSummary(error))
         }
     }
 
