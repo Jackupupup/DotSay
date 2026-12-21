@@ -41,6 +41,33 @@ public struct ASRVendorMeta: Identifiable, Equatable, Sendable {
     public let defaultBaseURL: String
     public let hint: String
     public let recommendedModels: [PresetModelOption]
+    public let isRecommended: Bool
+
+    public init(
+        vendor: ASRVendor,
+        group: VendorRegionGroup,
+        title: String,
+        shortBadge: String,
+        subtitle: String,
+        sfSymbol: String,
+        defaultKind: ASRProviderKind,
+        defaultBaseURL: String,
+        hint: String,
+        recommendedModels: [PresetModelOption],
+        isRecommended: Bool = false
+    ) {
+        self.vendor = vendor
+        self.group = group
+        self.title = title
+        self.shortBadge = shortBadge
+        self.subtitle = subtitle
+        self.sfSymbol = sfSymbol
+        self.defaultKind = defaultKind
+        self.defaultBaseURL = defaultBaseURL
+        self.hint = hint
+        self.recommendedModels = recommendedModels
+        self.isRecommended = isRecommended
+    }
 }
 
 public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
@@ -56,6 +83,7 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
     public let hint: String
     public let recommendedModels: [PresetModelOption]
     public let isAnthropicNative: Bool
+    public let isRecommended: Bool
 
     public init(
         preset: LLMPreset,
@@ -68,7 +96,8 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
         defaultThinkingMode: LLMThinkingMode,
         hint: String,
         recommendedModels: [PresetModelOption],
-        isAnthropicNative: Bool = false
+        isAnthropicNative: Bool = false,
+        isRecommended: Bool = false
     ) {
         self.preset = preset
         self.group = group
@@ -81,6 +110,7 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
         self.hint = hint
         self.recommendedModels = recommendedModels
         self.isAnthropicNative = isAnthropicNative
+        self.isRecommended = isRecommended
     }
 }
 
@@ -100,7 +130,8 @@ public enum ProviderCatalog {
             recommendedModels: [
                 PresetModelOption(modelID: "volc.seedasr.sauc.duration", displayName: "豆包流式语音识别 2.0", badge: "推荐"),
                 PresetModelOption(modelID: "volc.bigasr.sauc.duration", displayName: "豆包流式语音识别 1.0")
-            ]
+            ],
+            isRecommended: true
         ),
         ASRVendorMeta(
             vendor: .bailian,
@@ -114,7 +145,8 @@ public enum ProviderCatalog {
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash", badge: "推荐")
-            ]
+            ],
+            isRecommended: true
         ),
         ASRVendorMeta(
             vendor: .deepseek,
@@ -207,7 +239,8 @@ public enum ProviderCatalog {
             recommendedModels: [
                 PresetModelOption(modelID: "qwen3.8-flash", displayName: "Qwen3.8-Flash", badge: "推荐"),
                 PresetModelOption(modelID: "deepseek-v4.1-flash", displayName: "DeepSeek-V4.1-Flash")
-            ]
+            ],
+            isRecommended: true
         ),
         LLMVendorMeta(
             preset: .volcArk,
@@ -223,7 +256,8 @@ public enum ProviderCatalog {
                 PresetModelOption(modelID: "deepseek-v4-1-flash-261214", displayName: "DeepSeek-V4.1-Flash", badge: "推荐"),
                 PresetModelOption(modelID: "doubao-seed-2-2-turbo-261215", displayName: "Doubao-Seed-2.2-Turbo"),
                 PresetModelOption(modelID: "doubao-seed-2-1-lite-260915", displayName: "Doubao-Seed-2.1-Lite")
-            ]
+            ],
+            isRecommended: true
         ),
         LLMVendorMeta(
             preset: .deepseek,
@@ -239,7 +273,8 @@ public enum ProviderCatalog {
                 PresetModelOption(modelID: "deepseek-flash", displayName: "DeepSeek Flash", badge: "推荐"),
                 PresetModelOption(modelID: "deepseek-chat", displayName: "DeepSeek Chat"),
                 PresetModelOption(modelID: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro")
-            ]
+            ],
+            isRecommended: true
         ),
         LLMVendorMeta(
             preset: .zhipu,
@@ -417,44 +452,11 @@ public enum ProviderCatalog {
             return items.isEmpty ? nil : (group, items)
         }
     }
-}
 
-public enum CredentialReuseHelper {
-    private static func matchingLLMPreset(for vendor: ASRVendor) -> LLMPreset? {
-        switch vendor {
-        case .bailian: return .bailian
-        case .deepseek: return .deepseek
-        case .siliconflow: return .siliconflow
-        case .openai: return .openai
-        case .groq: return .groq
-        case .volcengine, .custom: return nil // Volcengine Speech and Ark use separate API keys
-        }
-    }
-
-    private static func matchingASRVendor(for preset: LLMPreset) -> ASRVendor? {
-        switch preset {
-        case .bailian: return .bailian
-        case .deepseek: return .deepseek
-        case .siliconflow: return .siliconflow
-        case .openai: return .openai
-        case .groq: return .groq
-        case .volcArk, .zhipu, .kimi, .gemini, .claude, .xai, .openrouter, .custom:
-            return nil
-        }
-    }
-
-    public static func hasReusableASRCredentials(for vendor: ASRVendor, in config: AppConfig) -> Bool {
-        prefilledASRProfile(for: vendor, from: config).reusedFrom != nil
-    }
-
-    public static func hasReusableLLMCredentials(for preset: LLMPreset, in config: AppConfig) -> Bool {
-        prefilledLLMProfile(for: preset, from: config).reusedFrom != nil
-    }
-
-    public static func prefilledASRProfile(for vendor: ASRVendor, from config: AppConfig) -> (profile: ASRProfile, reusedFrom: String?) {
-        let meta = ProviderCatalog.meta(for: vendor)
+    public static func defaultASRProfile(for vendor: ASRVendor) -> ASRProfile {
+        let meta = meta(for: vendor)
         let firstModel = meta.recommendedModels.first
-        var profile = ASRProfile(
+        return ASRProfile(
             name: vendor == .volcengine ? "豆包流式 2.0" : (firstModel?.displayName ?? meta.title),
             enabled: true,
             vendor: vendor,
@@ -464,39 +466,12 @@ public enum CredentialReuseHelper {
             model: meta.defaultKind == .doubaoStreaming ? "" : (firstModel?.modelID ?? ""),
             timeoutSeconds: 15.0
         )
-
-        if let existing = config.asrProfiles.first(where: { $0.vendor == vendor && $0.hasValidCredentials }) {
-            if vendor == .volcengine {
-                profile.doubaoAuthMode = existing.doubaoAuthMode
-                profile.doubaoApiKey = existing.doubaoApiKey
-                profile.doubaoAppId = existing.doubaoAppId
-                profile.doubaoAccessToken = existing.doubaoAccessToken
-                profile.doubaoResourceId = existing.doubaoResourceId
-            } else {
-                profile.apiKey = existing.apiKey
-                if !existing.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    profile.baseURL = existing.baseURL
-                }
-            }
-            return (profile, existing.name)
-        }
-
-        if let preset = matchingLLMPreset(for: vendor),
-           let existingLLM = config.llmPipeline.profiles.first(where: { $0.preset == preset && $0.hasValidCredentials }) {
-            profile.apiKey = existingLLM.apiKey
-            if !existingLLM.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                profile.baseURL = existingLLM.baseURL
-            }
-            return (profile, existingLLM.name)
-        }
-
-        return (profile, nil)
     }
 
-    public static func prefilledLLMProfile(for preset: LLMPreset, from config: AppConfig) -> (profile: LLMProfile, reusedFrom: String?) {
-        let meta = ProviderCatalog.meta(for: preset)
+    public static func defaultLLMProfile(for preset: LLMPreset) -> LLMProfile {
+        let meta = meta(for: preset)
         let firstModel = meta.recommendedModels.first
-        var profile = LLMProfile(
+        return LLMProfile(
             name: firstModel?.displayName ?? meta.title,
             enabled: true,
             preset: preset,
@@ -506,24 +481,5 @@ public enum CredentialReuseHelper {
             thinkingMode: meta.defaultThinkingMode,
             timeoutSeconds: 6.0
         )
-
-        if let existing = config.llmPipeline.profiles.first(where: { $0.preset == preset && $0.hasValidCredentials }) {
-            profile.apiKey = existing.apiKey
-            if !existing.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                profile.baseURL = existing.baseURL
-            }
-            return (profile, existing.name)
-        }
-
-        if let vendor = matchingASRVendor(for: preset),
-           let existingASR = config.asrProfiles.first(where: { $0.vendor == vendor && $0.hasValidCredentials && $0.kind != .doubaoStreaming }) {
-            profile.apiKey = existingASR.apiKey
-            if !existingASR.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                profile.baseURL = existingASR.baseURL
-            }
-            return (profile, existingASR.name)
-        }
-
-        return (profile, nil)
     }
 }

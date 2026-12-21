@@ -4,32 +4,6 @@ private let customModelTag = "__dotsay_custom_model__"
 
 // MARK: - Shared Catalog UI Helpers
 
-private struct ReuseBannerView: View {
-    let sourceName: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.green)
-            Text("已自动复用现有「\(sourceName)」的凭据，可直接保存。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color.green.opacity(0.09))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(Color.green.opacity(0.22), lineWidth: 1)
-        )
-    }
-}
-
 private struct SidebarGroupHeader: View {
     let title: String
 
@@ -48,12 +22,12 @@ private struct VendorSidebarRow: View {
     let title: String
     let sfSymbol: String
     let isSelected: Bool
-    let hasReusableKey: Bool
+    let isRecommended: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: sfSymbol)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
@@ -64,13 +38,20 @@ private struct VendorSidebarRow: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                if hasReusableKey {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 6, height: 6)
-                }
+                Spacer(minLength: 4)
 
-                Spacer(minLength: 0)
+                if isRecommended {
+                    Text("推荐")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(Color.accentColor.opacity(isSelected ? 0.18 : 0.11))
+                        )
+                        .fixedSize()
+                }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7.5)
@@ -199,7 +180,6 @@ private struct UnifiedModelPickerRow: View {
 private final class ASREditorModel: ObservableObject {
     @Published var draft: ASRProfile
     @Published var selectedVendor: ASRVendor
-    @Published var reusedFromName: String?
     @Published var showAdvanced: Bool
     @Published var useCustomModelInput: Bool
     @Published var fetchedModels: [String] = []
@@ -209,24 +189,18 @@ private final class ASREditorModel: ObservableObject {
     @Published var testResult = ""
 
     private let originalID: UUID
-    private let originalVendor: ASRVendor
     private var vendorDrafts: [ASRVendor: ASRProfile] = [:]
-    private var vendorReusedNames: [ASRVendor: String] = [:]
 
-    init(profile: ASRProfile, isNew: Bool, config: AppConfig) {
+    init(profile: ASRProfile, isNew: Bool) {
         self.originalID = profile.id
-        self.originalVendor = profile.vendor
         if isNew {
-            let prefilled = CredentialReuseHelper.prefilledASRProfile(for: profile.vendor, from: config)
-            self.draft = prefilled.profile
+            self.draft = ProviderCatalog.defaultASRProfile(for: profile.vendor)
             self.selectedVendor = profile.vendor
-            self.reusedFromName = prefilled.reusedFrom
             self.showAdvanced = profile.vendor == .custom
             self.useCustomModelInput = profile.vendor == .custom
         } else {
             self.draft = profile
             self.selectedVendor = profile.vendor
-            self.reusedFromName = nil
             self.showAdvanced = profile.vendor == .custom
                 || (profile.vendor == .volcengine && profile.doubaoAuthMode == .appAndAccessToken)
             let meta = ProviderCatalog.meta(for: profile.vendor)
@@ -239,9 +213,6 @@ private final class ASREditorModel: ObservableObject {
             }
         }
         self.vendorDrafts[self.selectedVendor] = self.draft
-        if let reused = self.reusedFromName {
-            self.vendorReusedNames[self.selectedVendor] = reused
-        }
     }
 
     func selectDoubaoResourceTag(_ tag: String) {
@@ -262,14 +233,9 @@ private final class ASREditorModel: ObservableObject {
         }
     }
 
-    func selectVendor(_ vendor: ASRVendor, isNew: Bool, config: AppConfig) {
+    func selectVendor(_ vendor: ASRVendor, isNew: Bool) {
         guard selectedVendor != vendor else { return }
         vendorDrafts[selectedVendor] = draft
-        if let currentReused = reusedFromName {
-            vendorReusedNames[selectedVendor] = currentReused
-        } else {
-            vendorReusedNames.removeValue(forKey: selectedVendor)
-        }
 
         let currentEnabled = draft.enabled
         selectedVendor = vendor
@@ -279,20 +245,14 @@ private final class ASREditorModel: ObservableObject {
 
         if let cached = vendorDrafts[vendor] {
             draft = cached
-            reusedFromName = vendorReusedNames[vendor]
         } else {
-            let prefilled = CredentialReuseHelper.prefilledASRProfile(for: vendor, from: config)
-            var nextDraft = prefilled.profile
+            var nextDraft = ProviderCatalog.defaultASRProfile(for: vendor)
             if !isNew {
                 nextDraft.id = originalID
                 nextDraft.enabled = currentEnabled
             }
             draft = nextDraft
-            reusedFromName = (isNew || vendor != originalVendor) ? prefilled.reusedFrom : nil
             vendorDrafts[vendor] = nextDraft
-            if let reused = reusedFromName {
-                vendorReusedNames[vendor] = reused
-            }
         }
 
         let meta = ProviderCatalog.meta(for: vendor)
@@ -348,20 +308,17 @@ private final class ASREditorModel: ObservableObject {
 
 public struct ASRProfileEditorSheet: View {
     @StateObject private var editor: ASREditorModel
-    var existingConfig: AppConfig
     var isNew: Bool
     var onSave: (ASRProfile) -> Void
     var onCancel: () -> Void
 
     public init(
         profile: ASRProfile,
-        existingConfig: AppConfig,
         isNew: Bool,
         onSave: @escaping (ASRProfile) -> Void,
         onCancel: @escaping () -> Void
     ) {
-        self._editor = StateObject(wrappedValue: ASREditorModel(profile: profile, isNew: isNew, config: existingConfig))
-        self.existingConfig = existingConfig
+        self._editor = StateObject(wrappedValue: ASREditorModel(profile: profile, isNew: isNew))
         self.isNew = isNew
         self.onSave = onSave
         self.onCancel = onCancel
@@ -391,9 +348,9 @@ public struct ASRProfileEditorSheet: View {
                                     title: item.shortBadge,
                                     sfSymbol: item.sfSymbol,
                                     isSelected: editor.selectedVendor == item.vendor,
-                                    hasReusableKey: CredentialReuseHelper.hasReusableASRCredentials(for: item.vendor, in: existingConfig),
+                                    isRecommended: item.isRecommended,
                                     action: {
-                                        editor.selectVendor(item.vendor, isNew: isNew, config: existingConfig)
+                                        editor.selectVendor(item.vendor, isNew: isNew)
                                     }
                                 )
                             }
@@ -402,7 +359,7 @@ public struct ASRProfileEditorSheet: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 10)
                 }
-                .frame(width: 168)
+                .frame(width: 184)
                 .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
 
                 Divider()
@@ -422,10 +379,6 @@ public struct ASRProfileEditorSheet: View {
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                        }
-
-                        if let reused = editor.reusedFromName {
-                            ReuseBannerView(sourceName: reused)
                         }
 
                         // Unified 2-row primary card
@@ -696,7 +649,6 @@ public struct ASRProfileEditorSheet: View {
 private final class LLMEditorModel: ObservableObject {
     @Published var draft: LLMProfile
     @Published var selectedPreset: LLMPreset
-    @Published var reusedFromName: String?
     @Published var showAdvanced: Bool
     @Published var useCustomModelInput: Bool
     @Published var fetchedModels: [String] = []
@@ -706,43 +658,29 @@ private final class LLMEditorModel: ObservableObject {
     @Published var testResult = ""
 
     private let originalID: UUID
-    private let originalPreset: LLMPreset
     private var presetDrafts: [LLMPreset: LLMProfile] = [:]
-    private var presetReusedNames: [LLMPreset: String] = [:]
 
-    init(profile: LLMProfile, isNew: Bool, config: AppConfig) {
+    init(profile: LLMProfile, isNew: Bool) {
         self.originalID = profile.id
-        self.originalPreset = profile.preset
         if isNew {
-            let prefilled = CredentialReuseHelper.prefilledLLMProfile(for: profile.preset, from: config)
-            self.draft = prefilled.profile
+            self.draft = ProviderCatalog.defaultLLMProfile(for: profile.preset)
             self.selectedPreset = profile.preset
-            self.reusedFromName = prefilled.reusedFrom
             self.showAdvanced = profile.preset == .custom
             self.useCustomModelInput = profile.preset == .custom
         } else {
             self.draft = profile
             self.selectedPreset = profile.preset
-            self.reusedFromName = nil
             self.showAdvanced = profile.preset == .custom
             let meta = ProviderCatalog.meta(for: profile.preset)
             self.useCustomModelInput = profile.preset == .custom
                 || (!profile.model.isEmpty && !meta.recommendedModels.contains { $0.modelID == profile.model })
         }
         self.presetDrafts[self.selectedPreset] = self.draft
-        if let reused = self.reusedFromName {
-            self.presetReusedNames[self.selectedPreset] = reused
-        }
     }
 
-    func selectPreset(_ preset: LLMPreset, isNew: Bool, config: AppConfig) {
+    func selectPreset(_ preset: LLMPreset, isNew: Bool) {
         guard selectedPreset != preset else { return }
         presetDrafts[selectedPreset] = draft
-        if let currentReused = reusedFromName {
-            presetReusedNames[selectedPreset] = currentReused
-        } else {
-            presetReusedNames.removeValue(forKey: selectedPreset)
-        }
 
         let currentEnabled = draft.enabled
         selectedPreset = preset
@@ -752,20 +690,14 @@ private final class LLMEditorModel: ObservableObject {
 
         if let cached = presetDrafts[preset] {
             draft = cached
-            reusedFromName = presetReusedNames[preset]
         } else {
-            let prefilled = CredentialReuseHelper.prefilledLLMProfile(for: preset, from: config)
-            var nextDraft = prefilled.profile
+            var nextDraft = ProviderCatalog.defaultLLMProfile(for: preset)
             if !isNew {
                 nextDraft.id = originalID
                 nextDraft.enabled = currentEnabled
             }
             draft = nextDraft
-            reusedFromName = (isNew || preset != originalPreset) ? prefilled.reusedFrom : nil
             presetDrafts[preset] = nextDraft
-            if let reused = reusedFromName {
-                presetReusedNames[preset] = reused
-            }
         }
 
         let meta = ProviderCatalog.meta(for: preset)
@@ -820,7 +752,6 @@ private final class LLMEditorModel: ObservableObject {
 
 public struct LLMProfileEditorSheet: View {
     @StateObject private var editor: LLMEditorModel
-    var existingConfig: AppConfig
     var systemPrompt: String
     var isNew: Bool
     var onSave: (LLMProfile) -> Void
@@ -828,14 +759,12 @@ public struct LLMProfileEditorSheet: View {
 
     public init(
         profile: LLMProfile,
-        existingConfig: AppConfig,
         systemPrompt: String,
         isNew: Bool,
         onSave: @escaping (LLMProfile) -> Void,
         onCancel: @escaping () -> Void
     ) {
-        self._editor = StateObject(wrappedValue: LLMEditorModel(profile: profile, isNew: isNew, config: existingConfig))
-        self.existingConfig = existingConfig
+        self._editor = StateObject(wrappedValue: LLMEditorModel(profile: profile, isNew: isNew))
         self.systemPrompt = systemPrompt
         self.isNew = isNew
         self.onSave = onSave
@@ -866,9 +795,9 @@ public struct LLMProfileEditorSheet: View {
                                     title: item.shortBadge,
                                     sfSymbol: item.sfSymbol,
                                     isSelected: editor.selectedPreset == item.preset,
-                                    hasReusableKey: CredentialReuseHelper.hasReusableLLMCredentials(for: item.preset, in: existingConfig),
+                                    isRecommended: item.isRecommended,
                                     action: {
-                                        editor.selectPreset(item.preset, isNew: isNew, config: existingConfig)
+                                        editor.selectPreset(item.preset, isNew: isNew)
                                     }
                                 )
                             }
@@ -877,7 +806,7 @@ public struct LLMProfileEditorSheet: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 10)
                 }
-                .frame(width: 168)
+                .frame(width: 184)
                 .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
 
                 Divider()
@@ -897,10 +826,6 @@ public struct LLMProfileEditorSheet: View {
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                        }
-
-                        if let reused = editor.reusedFromName {
-                            ReuseBannerView(sourceName: reused)
                         }
 
                         // Unified 2-row primary card

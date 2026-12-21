@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import DotSayCore
 
-@Suite("ProviderCatalogAndReuse")
+@Suite("ProviderCatalog")
 struct ProviderCatalogTests {
     @Test func curatedCloudVendorsRegisteredAndNoLocalModels() {
         #expect(ASRVendor.allCases.count == 7)
@@ -38,66 +38,31 @@ struct ProviderCatalogTests {
         #expect(decodedLLM == .custom)
     }
 
-    @Test func reusesSameVendorCredentialsAndCrossReusesCloudPairs() {
-        var bailianLLM = LLMProfile.bailianDefault(name: "百炼主力")
-        bailianLLM.baseURL = "https://ws-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-        bailianLLM.apiKey = "dummy-bailian-key"
+    @Test func defaultProfilesStartWithBlankCredentialsAndRecommendedDefaults() {
+        for vendor in ASRVendor.allCases {
+            let meta = ProviderCatalog.meta(for: vendor)
+            let profile = ProviderCatalog.defaultASRProfile(for: vendor)
+            #expect(profile.vendor == vendor)
+            #expect(profile.apiKey.isEmpty)
+            #expect(profile.doubaoApiKey.isEmpty)
+            #expect(profile.doubaoAccessToken.isEmpty)
+            #expect(!profile.hasValidCredentials)
+            #expect(profile.baseURL == meta.defaultBaseURL)
+            if meta.defaultKind != .doubaoStreaming {
+                #expect(profile.model == (meta.recommendedModels.first?.modelID ?? ""))
+            }
+        }
 
-        var arkLLM = LLMProfile.volcArkDefault(name: "方舟主力")
-        arkLLM.apiKey = "dummy-ark-key"
-
-        var dsLLM = LLMProfile(
-            name: "DeepSeek 官方",
-            preset: .deepseek,
-            baseURL: "https://api.deepseek.com/v1",
-            apiKey: "dummy-ds-key",
-            model: "deepseek-flash",
-            thinkingMode: .none
-        )
-        dsLLM.enabled = true
-
-        var doubaoASR = ASRProfile.doubaoDefault(name: "豆包主力")
-        doubaoASR.doubaoApiKey = "dummy-doubao-speech-key"
-
-        var sfASR = ASRProfile(
-            name: "硅基听写",
-            vendor: .siliconflow,
-            kind: .openAIWhisper,
-            baseURL: "https://api.siliconflow.cn/v1",
-            model: "FunAudioLLM/SenseVoiceSmall",
-            apiKey: "dummy-sf-key"
-        )
-        sfASR.enabled = true
-
-        let cfg = AppConfig(
-            asrProfiles: [doubaoASR, sfASR],
-            llmPipeline: LLMPipelineConfig(enabled: true, systemPrompt: "p", profiles: [bailianLLM, arkLLM, dsLLM])
-        )
-
-        let arkReuse = CredentialReuseHelper.prefilledLLMProfile(for: .volcArk, from: cfg)
-        #expect(arkReuse.reusedFrom == "方舟主力")
-        #expect(arkReuse.profile.apiKey == "dummy-ark-key")
-
-        let doubaoReuse = CredentialReuseHelper.prefilledASRProfile(for: .volcengine, from: cfg)
-        #expect(doubaoReuse.reusedFrom == "豆包主力")
-        #expect(doubaoReuse.profile.doubaoApiKey == "dummy-doubao-speech-key")
-
-        let bailianASRReuse = CredentialReuseHelper.prefilledASRProfile(for: .bailian, from: cfg)
-        #expect(bailianASRReuse.reusedFrom == "百炼主力")
-        #expect(bailianASRReuse.profile.apiKey == "dummy-bailian-key")
-        #expect(bailianASRReuse.profile.baseURL == "https://ws-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1")
-
-        let dsASRReuse = CredentialReuseHelper.prefilledASRProfile(for: .deepseek, from: cfg)
-        #expect(dsASRReuse.reusedFrom == "DeepSeek 官方")
-        #expect(dsASRReuse.profile.apiKey == "dummy-ds-key")
-
-        let sfLLMReuse = CredentialReuseHelper.prefilledLLMProfile(for: .siliconflow, from: cfg)
-        #expect(sfLLMReuse.reusedFrom == "硅基听写")
-        #expect(sfLLMReuse.profile.apiKey == "dummy-sf-key")
-
-        let groqReuse = CredentialReuseHelper.prefilledLLMProfile(for: .groq, from: cfg)
-        #expect(groqReuse.reusedFrom == nil)
-        #expect(groqReuse.profile.apiKey.isEmpty)
+        for preset in LLMPreset.allCases {
+            let meta = ProviderCatalog.meta(for: preset)
+            let profile = ProviderCatalog.defaultLLMProfile(for: preset)
+            #expect(profile.preset == preset)
+            #expect(profile.apiKey.isEmpty)
+            #expect(!profile.hasValidCredentials)
+            #expect(profile.baseURL == meta.defaultBaseURL)
+            #expect(profile.thinkingMode == .auto)
+            #expect(profile.model == (meta.recommendedModels.first?.modelID ?? ""))
+        }
     }
 
     @Test func endpointURLNormalizationForAnthropicDeepSeekAndModels() {
@@ -183,5 +148,10 @@ struct ProviderCatalogTests {
         // Manual overrides remain respected (and map cleanly for Anthropic)
         #expect(LLMThinkingMode.none.resolvedStrategy(preset: .deepseek, model: "deepseek-flash", baseURL: LLMPreset.deepseek.defaultBaseURL) == .none)
         #expect(LLMThinkingMode.reasoningEffortNone.resolvedStrategy(preset: .claude, model: "claude-haiku-5-5", baseURL: LLMPreset.claude.defaultBaseURL) == .anthropicEffortLow)
+    }
+
+    @Test func recommendedVendorsMarkedCorrectly() {
+        #expect(ProviderCatalog.asrVendors.filter(\.isRecommended).map(\.vendor) == [.volcengine, .bailian])
+        #expect(ProviderCatalog.llmVendors.filter(\.isRecommended).map(\.preset) == [.bailian, .volcArk, .deepseek])
     }
 }

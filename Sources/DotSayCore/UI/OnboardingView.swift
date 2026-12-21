@@ -108,7 +108,6 @@ public struct OnboardingView: View {
         .sheet(item: $vm.editingASR) { req in
             ASRProfileEditorSheet(
                 profile: req.profile,
-                existingConfig: store.config,
                 isNew: req.isNew,
                 onSave: { saved in
                     store.update { cfg in
@@ -131,7 +130,6 @@ public struct OnboardingView: View {
         .sheet(item: $vm.editingLLM) { req in
             LLMProfileEditorSheet(
                 profile: req.profile,
-                existingConfig: store.config,
                 systemPrompt: store.config.llmPipeline.systemPrompt,
                 isNew: req.isNew,
                 onSave: { saved in
