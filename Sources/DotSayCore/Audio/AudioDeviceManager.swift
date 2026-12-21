@@ -13,6 +13,61 @@ public struct AudioInputDevice: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct CallCoexistenceDecision: Equatable, Sendable {
+    public let isCallCoexistence: Bool
+    public let shouldAbortAsOccupied: Bool
+    public let effectiveDucking: AudioDuckingMode
+    public let shouldPlayChimes: Bool
+
+    public init(
+        isCallCoexistence: Bool,
+        shouldAbortAsOccupied: Bool,
+        effectiveDucking: AudioDuckingMode,
+        shouldPlayChimes: Bool
+    ) {
+        self.isCallCoexistence = isCallCoexistence
+        self.shouldAbortAsOccupied = shouldAbortAsOccupied
+        self.effectiveDucking = effectiveDucking
+        self.shouldPlayChimes = shouldPlayChimes
+    }
+
+    public static func resolve(
+        otherAppUsingMic: Bool,
+        targetDeviceHogged: Bool,
+        configuredDucking: AudioDuckingMode,
+        configuredPlaySounds: Bool
+    ) -> CallCoexistenceDecision {
+        CallCoexistenceDecision(
+            isCallCoexistence: otherAppUsingMic,
+            shouldAbortAsOccupied: targetDeviceHogged,
+            effectiveDucking: otherAppUsingMic ? .off : configuredDucking,
+            shouldPlayChimes: otherAppUsingMic ? false : configuredPlaySounds
+        )
+    }
+}
+
+public struct ProcessInputUsage: Equatable, Sendable {
+    public let pid: pid_t
+    public let isRunningInput: Bool
+
+    public init(pid: pid_t, isRunningInput: Bool) {
+        self.pid = pid
+        self.isRunningInput = isRunningInput
+    }
+}
+
+public struct FallbackInputDeviceState: Equatable, Sendable {
+    public let isHoggedByOther: Bool
+    public let hasOutputChannels: Bool
+    public let isRunningSomewhere: Bool
+
+    public init(isHoggedByOther: Bool, hasOutputChannels: Bool, isRunningSomewhere: Bool) {
+        self.isHoggedByOther = isHoggedByOther
+        self.hasOutputChannels = hasOutputChannels
+        self.isRunningSomewhere = isRunningSomewhere
+    }
+}
+
 public enum AudioDeviceManager {
     public static func availableInputDevices() -> [AudioInputDevice] {
         var address = AudioObjectPropertyAddress(
@@ -84,15 +139,187 @@ public enum AudioDeviceManager {
         return deviceID
     }
 
+    public static func targetInputDeviceID(forUID preferredUID: String? = nil) -> AudioDeviceID? {
+        if let uid = preferredUID?.trimmingCharacters(in: .whitespacesAndNewlines), !uid.isEmpty {
+            return deviceID(forUID: uid) ?? defaultInputDeviceID()
+        }
+        return defaultInputDeviceID()
+    }
+
+    /// Returns true if the specified device is exclusively hogged by another process (not `currentPID`).
+    public static func isDeviceHoggedByAnotherProcess(
+        _ deviceID: AudioDeviceID,
+        currentPID: pid_t = getpid()
+    ) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyHogMode,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return false }
+        var hogPID: pid_t = -1
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &hogPID) == noErr else {
+            return false
+        }
+        return hogPID != -1 && hogPID != currentPID
+    }
+
+    /// Returns true if the resolved target input device is exclusively hogged by another process.
+    public static func isTargetInputDeviceHogged(
+        forUID preferredUID: String? = nil,
+        currentPID: pid_t = getpid()
+    ) -> Bool {
+        guard let deviceID = targetInputDeviceID(forUID: preferredUID) else { return false }
+        return isDeviceHoggedByAnotherProcess(deviceID, currentPID: currentPID)
+    }
+
+    public static func evaluateOtherProcessInputUsage(
+        processes: [ProcessInputUsage],
+        currentPID: pid_t
+    ) -> Bool {
+        processes.contains { $0.pid != currentPID && $0.isRunningInput }
+    }
+
+    public static func evaluateFallbackInputUsage(devices: [FallbackInputDeviceState]) -> Bool {
+        devices.contains { $0.isHoggedByOther || (!$0.hasOutputChannels && $0.isRunningSomewhere) }
+    }
+
+    /// Read-only check for whether another process currently has an active microphone input stream.
+    /// Uses `kAudioHardwarePropertyProcessObjectList` on macOS 14.2+ (distinguishes duplex output
+    /// playback from actual mic capture), and falls back safely on macOS 13.0–14.1.
+    public static func isAnotherProcessUsingMicrophone(currentPID: pid_t = getpid()) -> Bool {
+        var processListAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(AudioObjectID(kAudioObjectSystemObject), &processListAddr) {
+            var dataSize: UInt32 = 0
+            if AudioObjectGetPropertyDataSize(
+                AudioObjectID(kAudioObjectSystemObject),
+                &processListAddr,
+                0,
+                nil,
+                &dataSize
+            ) == noErr, dataSize > 0 {
+                let count = Int(dataSize) / MemoryLayout<AudioObjectID>.size
+                var processObjects = [AudioObjectID](repeating: 0, count: count)
+                if AudioObjectGetPropertyData(
+                    AudioObjectID(kAudioObjectSystemObject),
+                    &processListAddr,
+                    0,
+                    nil,
+                    &dataSize,
+                    &processObjects
+                ) == noErr {
+                    var usages: [ProcessInputUsage] = []
+                    usages.reserveCapacity(processObjects.count)
+                    for obj in processObjects {
+                        var pid: pid_t = 0
+                        var pidSize = UInt32(MemoryLayout<pid_t>.size)
+                        var pidAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyPID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        guard AudioObjectGetPropertyData(obj, &pidAddr, 0, nil, &pidSize, &pid) == noErr else {
+                            continue
+                        }
+
+                        var runningInput: UInt32 = 0
+                        var runSize = UInt32(MemoryLayout<UInt32>.size)
+                        var runAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyIsRunningInput,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        guard AudioObjectGetPropertyData(obj, &runAddr, 0, nil, &runSize, &runningInput) == noErr else {
+                            continue
+                        }
+                        usages.append(ProcessInputUsage(pid: pid, isRunningInput: runningInput != 0))
+                    }
+                    return evaluateOtherProcessInputUsage(processes: usages, currentPID: currentPID)
+                }
+            }
+        }
+
+        let devices = availableInputDevices().map { device in
+            FallbackInputDeviceState(
+                isHoggedByOther: isDeviceHoggedByAnotherProcess(device.deviceID, currentPID: currentPID),
+                hasOutputChannels: hasChannels(deviceID: device.deviceID, scope: kAudioDevicePropertyScopeOutput),
+                isRunningSomewhere: isDeviceRunningSomewhere(deviceID: device.deviceID)
+            )
+        }
+        return evaluateFallbackInputUsage(devices: devices)
+    }
+
+    /// Returns true when the selected or default input device is muted or its input volume is effectively 0.
+    public static func isInputMuted(forUID preferredUID: String? = nil) -> Bool {
+        guard let deviceID = targetInputDeviceID(forUID: preferredUID) else { return false }
+
+        for element: UInt32 in [kAudioObjectPropertyElementMain, 1] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: element
+            )
+            guard AudioObjectHasProperty(deviceID, &address) else { continue }
+            var muted: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &muted) == noErr, muted != 0 {
+                return true
+            }
+        }
+
+        if let vol = inputVolumeScalar(forUID: preferredUID), vol <= 0.001 {
+            return true
+        }
+        return false
+    }
+
+    public static func inputDeviceTransportType(forUID preferredUID: String? = nil) -> UInt32? {
+        guard let deviceID = targetInputDeviceID(forUID: preferredUID) else { return nil }
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address),
+              AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport) == noErr else {
+            return nil
+        }
+        return transport
+    }
+
+    public static func isSlowWakeupTransport(_ transportType: UInt32?) -> Bool {
+        guard let transportType = transportType else { return false }
+        switch transportType {
+        case kAudioDeviceTransportTypeBluetooth,
+             kAudioDeviceTransportTypeBluetoothLE,
+             kAudioDeviceTransportTypeContinuityCaptureWireless,
+             kAudioDeviceTransportTypeAirPlay:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func recommendedNoAudioWatchdogSeconds(
+        transportType: UInt32?,
+        otherAppUsingMic: Bool
+    ) -> TimeInterval {
+        if isSlowWakeupTransport(transportType) {
+            return otherAppUsingMic ? 2.0 : 3.0
+        }
+        return 1.5
+    }
+
     /// Returns the macOS input volume scalar (0.0...1.0) for the selected or default input device, if readable.
     public static func inputVolumeScalar(forUID preferredUID: String? = nil) -> Float? {
-        let targetID: AudioDeviceID?
-        if let uid = preferredUID?.trimmingCharacters(in: .whitespacesAndNewlines), !uid.isEmpty {
-            targetID = deviceID(forUID: uid) ?? defaultInputDeviceID()
-        } else {
-            targetID = defaultInputDeviceID()
-        }
-        guard let deviceID = targetID else { return nil }
+        guard let deviceID = targetInputDeviceID(forUID: preferredUID) else { return nil }
 
         for element: UInt32 in [kAudioObjectPropertyElementMain, 1] {
             var address = AudioObjectPropertyAddress(
@@ -159,10 +386,29 @@ public enum AudioDeviceManager {
         return true
     }
 
+    private static func isDeviceRunningSomewhere(deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return false }
+        var isRunning: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &isRunning) == noErr else {
+            return false
+        }
+        return isRunning != 0
+    }
+
     private static func hasInputChannels(deviceID: AudioDeviceID) -> Bool {
+        hasChannels(deviceID: deviceID, scope: kAudioDevicePropertyScopeInput)
+    }
+
+    private static func hasChannels(deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioObjectPropertyScopeInput,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
         var dataSize: UInt32 = 0

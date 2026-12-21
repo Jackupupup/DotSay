@@ -41,6 +41,7 @@ public final class DictationCoordinator: ObservableObject {
     private let pcmBufferLock = NSLock()
     private var recordedPCM = Data()
     private var sessionSoundGeneration: UInt64 = 0
+    private var isCallCoexistenceSession = false
     private var recordingStartedAt: Date?
     private var pendingContext: ActiveInputContext?
     private var lastRecordedAudio: RecordedAudioSnapshot?
@@ -256,6 +257,30 @@ public final class DictationCoordinator: ObservableObject {
             return
         }
 
+        let behavior = configStore.config.behavior
+        let targetHogged = AudioDeviceManager.isTargetInputDeviceHogged(forUID: behavior.selectedInputDeviceUID)
+        let otherAppUsingMic = AudioDeviceManager.isAnotherProcessUsingMicrophone()
+        let audioPolicy = CallCoexistenceDecision.resolve(
+            otherAppUsingMic: otherAppUsingMic,
+            targetDeviceHogged: targetHogged,
+            configuredDucking: behavior.audioDucking,
+            configuredPlaySounds: behavior.playSoundEffects
+        )
+
+        if audioPolicy.shouldAbortAsOccupied {
+            pendingContext = nil
+            isCallCoexistenceSession = false
+            stateMachine.reset()
+            inputMonitor.setBusy(false)
+            hudController.showToast(
+                AudioCaptureError.microphoneOccupied.localizedDescription,
+                style: .warning,
+                duration: 2.0
+            )
+            refreshIdleState()
+            return
+        }
+
         editLearner.flushAndCancel()
         if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
             AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
@@ -264,14 +289,15 @@ public final class DictationCoordinator: ObservableObject {
             && configStore.config.llmPipeline.hasEffectivePrompt
             && configStore.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
         pendingContext = ActiveContextReader.capture(
-            includeAppName: configStore.config.behavior.includeAppContext,
-            includeCursorContext: willUseLLM && configStore.config.behavior.includeCursorContext
+            includeAppName: behavior.includeAppContext,
+            includeCursorContext: willUseLLM && behavior.includeCursorContext
         )
 
         inputMonitor.setBusy(true)
         iconState = .recording
         statusText = "录音中…"
         recordingStartedAt = Date()
+        isCallCoexistenceSession = audioPolicy.isCallCoexistence
 
         pcmBufferLock.lock()
         recordedPCM.removeAll(keepingCapacity: false)
@@ -284,10 +310,13 @@ public final class DictationCoordinator: ObservableObject {
         activePipelineTask?.cancel()
         activePipelineTask = nil
         sessionSoundGeneration &+= 1
+        let startGeneration = sessionSoundGeneration
         audioDucker.restoreImmediately()
-        SoundFeedback.playStart(behavior: configStore.config.behavior)
-        if configStore.config.behavior.audioDucking != .off {
-            let duckMode = configStore.config.behavior.audioDucking
+        if audioPolicy.shouldPlayChimes {
+            SoundFeedback.playStart(behavior: behavior)
+        }
+        if audioPolicy.effectiveDucking != .off {
+            let duckMode = audioPolicy.effectiveDucking
             duckingDelayTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard let self = self, !Task.isCancelled, self.stateMachine.isRecordingActive else { return }
@@ -307,8 +336,7 @@ public final class DictationCoordinator: ObservableObject {
         }
         activeASRSession = streamingSession
 
-        let behavior = configStore.config.behavior
-        let willPlayStartSound = behavior.playSoundEffects
+        let willPlayStartSound = audioPolicy.shouldPlayChimes
             && behavior.startSound != .none
             && behavior.soundVolume > 0.001
         let initialMuteMs = (willPlayStartSound && AudioDeviceManager.isDefaultOutputBuiltInSpeaker()) ? 85 : 0
@@ -321,6 +349,7 @@ public final class DictationCoordinator: ObservableObject {
             try audioEngine.start(
                 preferredDeviceUID: behavior.selectedInputDeviceUID,
                 initialMuteDurationMs: initialMuteMs,
+                otherAppUsingMic: audioPolicy.isCallCoexistence,
                 onPCMChunk: { [weak self, weak streamingSession] chunk in
                     self?.appendRecordedPCM(chunk)
                     streamingSession?.sendAudioChunk(chunk)
@@ -329,19 +358,25 @@ public final class DictationCoordinator: ObservableObject {
                     DispatchQueue.main.async {
                         self?.hudController.updateLevel(level)
                     }
+                },
+                onCaptureInterrupted: { [weak self] error in
+                    Task { @MainActor [weak self] in
+                        self?.handleCaptureInterruption(error, generation: startGeneration)
+                    }
                 }
             )
         } catch {
             duckingDelayTask?.cancel()
             duckingDelayTask = nil
             pendingContext = nil
+            isCallCoexistenceSession = false
             audioDucker.restore()
             streamingSession?.cancel()
             activeASRSession = nil
             clearRecordedPCM()
             stateMachine.reset()
             inputMonitor.setBusy(false)
-            hudController.showToast(error.localizedDescription, isWarning: true)
+            hudController.showToast(error.localizedDescription, style: .warning, duration: 2.0)
             refreshIdleState()
         }
     }
@@ -377,6 +412,8 @@ public final class DictationCoordinator: ObservableObject {
         tailStopTask = nil
         sessionSoundGeneration &+= 1
         let generation = sessionSoundGeneration
+        let wasCallCoexistence = isCallCoexistenceSession
+        isCallCoexistenceSession = false
         let behaviorSnapshot = configStore.config.behavior
 
         let cfg = configStore.config
@@ -410,13 +447,15 @@ public final class DictationCoordinator: ObservableObject {
             self.tailStopTask = nil
 
             let remainingPCM = self.audioEngine.stop()
+            let hadAudioFrames = self.audioEngine.receivedAnyAudioFrames
+            let hadNonZeroAudio = self.audioEngine.receivedNonZeroAudio
             let fullPCM = self.takeRecordedPCM(tail: remainingPCM)
             let streamingSession = self.activeASRSession
             self.activeASRSession = nil
             let capturedContext = self.pendingContext
             self.pendingContext = nil
 
-            if !fullPCM.isEmpty {
+            if !fullPCM.isEmpty && hadNonZeroAudio {
                 self.lastRecordedAudio = RecordedAudioSnapshot(
                     pcm: fullPCM,
                     context: capturedContext,
@@ -426,10 +465,34 @@ public final class DictationCoordinator: ObservableObject {
             }
 
             self.audioDucker.restore { [weak self] in
+                guard !wasCallCoexistence else { return }
                 Task { @MainActor [weak self] in
                     guard let self = self, self.sessionSoundGeneration == generation else { return }
                     SoundFeedback.playStop(behavior: behaviorSnapshot)
                 }
+            }
+
+            if fullPCM.isEmpty || !hadNonZeroAudio {
+                streamingSession?.cancel()
+                self.stateMachine.completeProcessing()
+                self.inputMonitor.setBusy(false)
+                let occupied = wasCallCoexistence
+                    || AudioDeviceManager.isTargetInputDeviceHogged(forUID: cfg.behavior.selectedInputDeviceUID)
+                    || AudioDeviceManager.isAnotherProcessUsingMicrophone()
+                let inputMuted = AudioDeviceManager.isInputMuted(forUID: cfg.behavior.selectedInputDeviceUID)
+                if let captureErr = AudioCaptureError.classifySilentCapture(
+                    hadAudioFrames: hadAudioFrames,
+                    hadNonZeroAudio: hadNonZeroAudio,
+                    inputMuted: inputMuted,
+                    occupied: occupied
+                ) {
+                    let duration: TimeInterval = (captureErr == .noAudioInput) ? 1.8 : 2.0
+                    self.hudController.showToast(captureErr.localizedDescription, style: .warning, duration: duration)
+                } else {
+                    self.hudController.showToast("未识别到语音", style: .error, duration: 1.2)
+                }
+                self.refreshIdleState()
+                return
             }
 
             await self.runTranscriptionPipeline(
@@ -656,6 +719,44 @@ public final class DictationCoordinator: ObservableObject {
         }
     }
 
+    private func handleCaptureInterruption(_ error: AudioCaptureError, generation: UInt64) {
+        guard sessionSoundGeneration == generation, stateMachine.isRecordingActive else { return }
+        tailStopTask?.cancel()
+        tailStopTask = nil
+        duckingDelayTask?.cancel()
+        duckingDelayTask = nil
+        sessionSoundGeneration &+= 1
+        isCallCoexistenceSession = false
+
+        let tailPCM = audioEngine.stop()
+        let fullPCM = takeRecordedPCM(tail: tailPCM)
+        let capturedContext = pendingContext
+        pendingContext = nil
+        activeASRSession?.cancel()
+        activeASRSession = nil
+        audioDucker.restore()
+        stateMachine.reset()
+        inputMonitor.setBusy(false)
+        recordingStartedAt = nil
+
+        if !fullPCM.isEmpty && ASRFailoverExecutor.hasAudibleSpeech(fullPCM) {
+            lastRecordedAudio = RecordedAudioSnapshot(
+                pcm: fullPCM,
+                context: capturedContext,
+                capturedAt: Date()
+            )
+            hasLastRecording = true
+            hasRetryableFailedAudio = true
+            let message = (error == .microphoneOccupied)
+                ? "麦克风被占用，可菜单栏重试"
+                : "麦克风中断，可菜单栏重试"
+            hudController.showToast(message, style: .warning, duration: 2.4)
+        } else {
+            hudController.showToast(error.localizedDescription, style: .warning, duration: 2.0)
+        }
+        refreshIdleState()
+    }
+
     private func cancelActiveSession(playSound: Bool, showToast: Bool) {
         tailStopTask?.cancel()
         tailStopTask = nil
@@ -667,9 +768,11 @@ public final class DictationCoordinator: ObservableObject {
         duckingDelayTask = nil
         sessionSoundGeneration &+= 1
         let generation = sessionSoundGeneration
+        let suppressSounds = isCallCoexistenceSession
+        isCallCoexistenceSession = false
         let behaviorSnapshot = configStore.config.behavior
         audioDucker.restore { [weak self] in
-            guard playSound else { return }
+            guard playSound && !suppressSounds else { return }
             Task { @MainActor [weak self] in
                 guard let self = self, self.sessionSoundGeneration == generation else { return }
                 SoundFeedback.playCancel(behavior: behaviorSnapshot)
