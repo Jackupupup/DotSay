@@ -159,15 +159,27 @@ public struct OnboardingView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            if let icon = NSApp.applicationIconImage {
+            if let icon = AppMetadata.appIconImage {
                 Image(nsImage: icon)
                     .resizable()
+                    .interpolation(.high)
                     .frame(width: 36, height: 36)
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("欢迎使用 DotSay")
-                    .font(.headline)
+                HStack(spacing: 6) {
+                    Text("欢迎使用 DotSay")
+                        .font(.headline)
+                    Text(AppMetadata.formattedVersion)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule()
+                                .fill(Color.secondary.opacity(0.12))
+                        )
+                }
                 HStack(spacing: 6) {
                     stepPill(index: 0, title: "1. 系统权限")
                     Text("›").foregroundStyle(.tertiary).font(.caption)

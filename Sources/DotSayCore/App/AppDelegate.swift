@@ -4,6 +4,7 @@ import Combine
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let configStore = ConfigStore()
+    private let updateChecker = UpdateChecker.shared
     private lazy var coordinator = DictationCoordinator(configStore: configStore)
     private lazy var onboardingController: OnboardingWindowController = OnboardingWindowController(
         store: configStore,
@@ -17,6 +18,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private lazy var settingsController: SettingsWindowController = SettingsWindowController(
         store: configStore,
         historyStore: coordinator.historyStore,
+        updateChecker: updateChecker,
         onCapturingShortcutChanged: { [weak self] capturing in
             self?.coordinator.setCapturingShortcut(capturing)
         },
@@ -55,6 +57,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         if !configStore.config.hasCompletedOnboarding || !configStore.config.hasAnyValidASRProfile {
             onboardingController.show()
         }
+
+        updateChecker.scheduleAutomaticCheckIfNeeded(
+            enabled: configStore.config.behavior.autoCheckForUpdates
+        )
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -67,6 +73,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         // App menu (kept hidden in .accessory mode; enables ⌘Q)
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        let aboutMenuItem = NSMenuItem(title: "关于 DotSay", action: #selector(openAboutTab), keyEquivalent: "")
+        aboutMenuItem.target = self
+        appMenu.addItem(aboutMenuItem)
+        let checkUpdateMenuItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        checkUpdateMenuItem.target = self
+        appMenu.addItem(checkUpdateMenuItem)
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "退出 DotSay", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
@@ -115,7 +128,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private func updateStatusIcon(_ state: CoordinatorIconState) {
         guard let button = statusItem?.button else { return }
         button.image = MenuBarIconRenderer.image(for: state, appearance: button.effectiveAppearance)
-        button.toolTip = "DotSay — \(coordinator.statusText)"
+        button.toolTip = "DotSay \(AppMetadata.formattedVersion) — \(coordinator.statusText)"
     }
 
     private func makeMenuItem(title: String, action: Selector?, keyEquivalent: String = "") -> NSMenuItem {
@@ -205,6 +218,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updateTitle: String
+        if let release = updateChecker.availableRelease {
+            updateTitle = "发现新版本 v\(release.version)…"
+        } else {
+            updateTitle = "检查更新…"
+        }
+        let updateItem = makeMenuItem(title: updateTitle, action: #selector(checkForUpdatesFromMenu))
+        updateItem.target = self
+        menu.addItem(updateItem)
+
+        let aboutItem = makeMenuItem(
+            title: "关于 DotSay (\(AppMetadata.formattedVersion))",
+            action: #selector(openAboutTab)
+        )
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
+        menu.addItem(.separator())
+
         let quitItem = makeMenuItem(title: "退出 DotSay", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -235,6 +267,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     @objc private func openSettings() {
         settingsController.show()
+    }
+
+    @objc private func openAboutTab() {
+        settingsController.show(tab: .about)
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        settingsController.show(tab: .about)
+        updateChecker.checkForUpdates(userInitiated: true)
     }
 
     @objc private func toggleLaunchAtLogin() {

@@ -365,6 +365,7 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     public var selectedInputDeviceUID: String
     public var includeAppContext: Bool
     public var includeCursorContext: Bool
+    public var autoCheckForUpdates: Bool
 
     public init(
         audioDucking: AudioDuckingMode = .off,
@@ -378,7 +379,8 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         pasteRestoreDelayMs: Int = 200,
         selectedInputDeviceUID: String = "",
         includeAppContext: Bool = false,
-        includeCursorContext: Bool = false
+        includeCursorContext: Bool = false,
+        autoCheckForUpdates: Bool = true
     ) {
         self.audioDucking = audioDucking
         self.playSoundEffects = playSoundEffects
@@ -392,12 +394,13 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         self.selectedInputDeviceUID = selectedInputDeviceUID
         self.includeAppContext = includeAppContext
         self.includeCursorContext = includeCursorContext
+        self.autoCheckForUpdates = autoCheckForUpdates
     }
 
     private enum CodingKeys: String, CodingKey {
         case audioDucking, playSoundEffects, startSound, stopSound, soundVolume
         case removeTrailingPeriod, showElapsedTime, copyToClipboardWhenNoTextInput, pasteRestoreDelayMs
-        case selectedInputDeviceUID, includeAppContext, includeCursorContext
+        case selectedInputDeviceUID, includeAppContext, includeCursorContext, autoCheckForUpdates
     }
 
     public init(from decoder: Decoder) throws {
@@ -415,6 +418,7 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         self.selectedInputDeviceUID = try c.decodeIfPresent(String.self, forKey: .selectedInputDeviceUID) ?? ""
         self.includeAppContext = try c.decodeIfPresent(Bool.self, forKey: .includeAppContext) ?? false
         self.includeCursorContext = try c.decodeIfPresent(Bool.self, forKey: .includeCursorContext) ?? false
+        self.autoCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckForUpdates) ?? true
     }
 }
 

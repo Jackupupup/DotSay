@@ -8,6 +8,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case dictionary
     case triggers
     case general
+    case about
 
     public var id: String { rawValue }
 
@@ -18,6 +19,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .dictionary: return "词典"
         case .triggers: return "触发"
         case .general: return "通用"
+        case .about: return "关于"
         }
     }
 
@@ -28,6 +30,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .dictionary: return "book.closed"
         case .triggers: return "keyboard"
         case .general: return "gearshape"
+        case .about: return "info.circle"
         }
     }
 }
@@ -45,6 +48,7 @@ public final class SettingsWindowController {
     private var closeObserver: NSObjectProtocol?
     private let store: ConfigStore
     private let historyStore: HistoryStore
+    private let updateChecker: UpdateChecker
     private let tabRouter = SettingsTabRouter()
     private let onCapturingShortcutChanged: (Bool) -> Void
     private let onStartCapturingMouseButton: (@escaping (MouseTriggerButton) -> Void) -> Void
@@ -56,6 +60,7 @@ public final class SettingsWindowController {
     public init(
         store: ConfigStore,
         historyStore: HistoryStore,
+        updateChecker: UpdateChecker? = nil,
         onCapturingShortcutChanged: @escaping (Bool) -> Void,
         onStartCapturingMouseButton: @escaping (@escaping (MouseTriggerButton) -> Void) -> Void = { _ in },
         onStopCapturingMouseButton: @escaping () -> Void = {},
@@ -65,6 +70,7 @@ public final class SettingsWindowController {
     ) {
         self.store = store
         self.historyStore = historyStore
+        self.updateChecker = updateChecker ?? .shared
         self.onCapturingShortcutChanged = onCapturingShortcutChanged
         self.onStartCapturingMouseButton = onStartCapturingMouseButton
         self.onStopCapturingMouseButton = onStopCapturingMouseButton
@@ -94,6 +100,7 @@ public final class SettingsWindowController {
             store: store,
             historyStore: historyStore,
             tabRouter: tabRouter,
+            updateChecker: updateChecker,
             onCapturingShortcutChanged: onCapturingShortcutChanged,
             onStartCapturingMouseButton: onStartCapturingMouseButton,
             onStopCapturingMouseButton: onStopCapturingMouseButton,

@@ -31,8 +31,10 @@ private final class SettingsViewModel: ObservableObject {
     @Published var historySearchQuery: String = ""
     @Published var expandedHistoryIDs: Set<UUID> = []
     @Published var copiedHistoryID: UUID?
+    @Published var copiedVersionInfo: Bool = false
 
     private var copiedResetTask: Task<Void, Never>?
+    private var copiedVersionResetTask: Task<Void, Never>?
 
     func clearDragging() {
         draggingASRID = nil
@@ -48,6 +50,16 @@ private final class SettingsViewModel: ObservableObject {
             if self.copiedHistoryID == id {
                 self.copiedHistoryID = nil
             }
+        }
+    }
+
+    func markVersionCopied() {
+        copiedVersionInfo = true
+        copiedVersionResetTask?.cancel()
+        copiedVersionResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard let self = self, !Task.isCancelled else { return }
+            self.copiedVersionInfo = false
         }
     }
 }
@@ -79,6 +91,7 @@ public struct SettingsView: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject var historyStore: HistoryStore
     @ObservedObject var tabRouter: SettingsTabRouter
+    @ObservedObject var updateChecker: UpdateChecker
     var onCapturingShortcutChanged: (Bool) -> Void
     var onStartCapturingMouseButton: (@escaping (MouseTriggerButton) -> Void) -> Void
     var onStopCapturingMouseButton: () -> Void
@@ -90,10 +103,12 @@ public struct SettingsView: View {
     @ObservedObject private var launchAtLogin = LaunchAtLoginManager.shared
     private let permissionRefreshTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
+    @MainActor
     public init(
         store: ConfigStore,
         historyStore: HistoryStore,
         tabRouter: SettingsTabRouter,
+        updateChecker: UpdateChecker? = nil,
         onCapturingShortcutChanged: @escaping (Bool) -> Void,
         onStartCapturingMouseButton: @escaping (@escaping (MouseTriggerButton) -> Void) -> Void = { _ in },
         onStopCapturingMouseButton: @escaping () -> Void = {},
@@ -104,6 +119,7 @@ public struct SettingsView: View {
         self.store = store
         self.historyStore = historyStore
         self.tabRouter = tabRouter
+        self.updateChecker = updateChecker ?? .shared
         self.onCapturingShortcutChanged = onCapturingShortcutChanged
         self.onStartCapturingMouseButton = onStartCapturingMouseButton
         self.onStopCapturingMouseButton = onStopCapturingMouseButton
@@ -132,6 +148,8 @@ public struct SettingsView: View {
                     triggersTab
                 case .general:
                     generalTab
+                case .about:
+                    aboutTab
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -208,6 +226,11 @@ public struct SettingsView: View {
                                     .fill(Color.orange)
                                     .frame(width: 6, height: 6)
                                     .offset(x: 6, y: -1)
+                            } else if tab == .about && updateChecker.availableRelease != nil {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: 6, y: -1)
                             }
                         }
 
@@ -215,7 +238,7 @@ public struct SettingsView: View {
                             .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                     }
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 76, height: 48)
+                    .frame(width: 74, height: 48)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
@@ -1112,6 +1135,45 @@ public struct SettingsView: View {
             }
 
             Section("应用") {
+                HStack(spacing: 10) {
+                    if let icon = AppMetadata.appIconImage {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 24, height: 24)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(AppMetadata.displayName())
+                                .fontWeight(.medium)
+                            Text(AppMetadata.formattedVersion)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            if let release = updateChecker.availableRelease {
+                                Text("新版本 v\(release.version)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        Capsule()
+                                            .fill(Color.accentColor.opacity(0.14))
+                                    )
+                            }
+                        }
+                        Text("Build \(AppMetadata.buildNumber)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(updateChecker.availableRelease != nil ? "查看更新…" : "检查更新") {
+                        tabRouter.selectedTab = .about
+                        if updateChecker.availableRelease == nil {
+                            updateChecker.checkForUpdates(userInitiated: true)
+                        }
+                    }
+                    .controlSize(.small)
+                }
                 Toggle("开机自启动", isOn: Binding(
                     get: { launchAtLogin.isEnabled },
                     set: { newValue in
@@ -1149,6 +1211,316 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: - About Tab (App Identity, Version & Updates)
+
+    private static let updateCheckTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let releaseDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private var aboutTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                aboutHeroCard
+                aboutUpdateCard
+                aboutLinksCard
+            }
+            .padding(18)
+        }
+    }
+
+    private var aboutHeroCard: some View {
+        HStack(spacing: 16) {
+            if let icon = AppMetadata.appIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 64, height: 64)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(AppMetadata.displayName())
+                        .font(.title2.weight(.semibold))
+
+                    Button {
+                        SmartPaster.copyOnly("\(AppMetadata.displayName()) \(AppMetadata.formattedVersionWithBuild)")
+                        vm.markVersionCopied()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(vm.copiedVersionInfo ? "已复制版本信息" : "\(AppMetadata.formattedVersion) (Build \(AppMetadata.buildNumber))")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            if vm.copiedVersionInfo {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                        }
+                        .foregroundStyle(vm.copiedVersionInfo ? Color.green : Color.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(vm.copiedVersionInfo ? Color.green.opacity(0.14) : Color.secondary.opacity(0.12))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击复制版本号")
+                }
+
+                Text("极致精简、纯原生 macOS 语音输入工具")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+
+                Text("macOS 13+ · Apple Silicon & Intel Universal")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private var aboutUpdateCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                updateStatusIcon
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(updateStatusTitle)
+                        .font(.system(size: 13.5, weight: .medium))
+                    Text(updateStatusSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer()
+
+                Button(updateChecker.isChecking ? "检查中…" : "检查更新") {
+                    updateChecker.checkForUpdates(userInitiated: true)
+                }
+                .controlSize(.small)
+                .disabled(updateChecker.isChecking)
+            }
+
+            if case .updateAvailable(let release) = updateChecker.state {
+                Divider()
+
+                if !release.releaseNotes.isEmpty {
+                    ScrollView {
+                        Text(release.releaseNotes)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 130)
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.secondary.opacity(0.07))
+                    )
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        updateChecker.openDownloadOrReleasePage(for: release)
+                    } label: {
+                        if let size = release.formattedAssetSize, release.downloadURL != nil {
+                            Label("下载新版 (.dmg · \(size))", systemImage: "arrow.down.circle")
+                        } else if release.downloadURL != nil {
+                            Label("下载新版 (.dmg)", systemImage: "arrow.down.circle")
+                        } else {
+                            Label("前往下载", systemImage: "arrow.up.right.square")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Button("查看发布页") {
+                        updateChecker.openReleasePage(for: release)
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+                }
+            } else if case .failed = updateChecker.state {
+                HStack {
+                    Spacer()
+                    Button("直接打开 GitHub Releases ↗") {
+                        NSWorkspace.shared.open(AppMetadata.releasesURL)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("启动时自动检查更新", isOn: binding(\.behavior.autoCheckForUpdates))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                Text("每 24 小时最多检查一次，仅查询 GitHub Releases 公开版本号，不上传任何账号、音频或使用数据。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    updateChecker.availableRelease != nil
+                        ? Color.accentColor.opacity(0.35)
+                        : Color.secondary.opacity(0.16),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    @ViewBuilder
+    private var updateStatusIcon: some View {
+        switch updateChecker.state {
+        case .idle:
+            Image(systemName: "arrow.triangle.2.circlepath.circle")
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+        case .checking:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 20, height: 20)
+        case .upToDate:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(.green)
+        case .updateAvailable:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(Color.accentColor)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private var updateStatusTitle: String {
+        switch updateChecker.state {
+        case .idle:
+            return "软件更新"
+        case .checking:
+            return "正在检查更新…"
+        case .upToDate:
+            return "当前已是最新版本"
+        case .updateAvailable(let release):
+            return "发现新版本 v\(release.version)"
+        case .failed:
+            return "检查更新失败"
+        }
+    }
+
+    private var updateStatusSubtitle: String {
+        switch updateChecker.state {
+        case .idle:
+            return "当前版本 \(AppMetadata.formattedVersion)，点击右侧按钮检查 GitHub Releases 最新版本。"
+        case .checking:
+            return "正在连接 GitHub Releases 查询最新版本…"
+        case .upToDate(let checkedAt):
+            let timeStr = Self.updateCheckTimeFormatter.string(from: checkedAt)
+            return "当前版本 \(AppMetadata.formattedVersion) · 上次检查 \(timeStr)"
+        case .updateAvailable(let release):
+            if let publishedAt = release.publishedAt {
+                let dateStr = Self.releaseDateFormatter.string(from: publishedAt)
+                return "当前 \(AppMetadata.formattedVersion) → 最新 v\(release.version) · 发布于 \(dateStr)"
+            }
+            return "当前 \(AppMetadata.formattedVersion) → 最新 v\(release.version)"
+        case .failed(let message):
+            return message
+        }
+    }
+
+    private var aboutLinksCard: some View {
+        VStack(spacing: 0) {
+            aboutLinkRow(title: "GitHub 项目主页", value: AppMetadata.repositorySlug) {
+                NSWorkspace.shared.open(AppMetadata.repositoryURL)
+            }
+            Divider().padding(.leading, 16)
+            aboutLinkRow(title: "全部发布版本与更新日志", value: "Releases") {
+                NSWorkspace.shared.open(AppMetadata.releasesURL)
+            }
+            Divider().padding(.leading, 16)
+            aboutLinkRow(title: "问题反馈与建议", value: "Issues") {
+                NSWorkspace.shared.open(AppMetadata.issuesURL)
+            }
+            Divider().padding(.leading, 16)
+            HStack {
+                Text("开源协议")
+                    .font(.system(size: 13))
+                Spacer()
+                Text("MIT License")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private func aboutLinkRow(title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                Spacer()
+                HStack(spacing: 4) {
+                    Text(value)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func permissionRow(
