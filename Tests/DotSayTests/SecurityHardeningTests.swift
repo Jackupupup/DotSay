@@ -191,5 +191,61 @@ struct SecurityHardeningTests {
             appName: "Cursor",
             windowTitle: "README.md — DotSay"
         ) == false)
+        #expect(PostPasteEditLearner.shouldSkipObservation(
+            bundleID: "com.tencent.xinWeChat",
+            appName: "微信",
+            windowTitle: nil
+        ) == true)
+    }
+
+    @Test func accessibilityRestrictedAppsBypassAXProbingAndAssumeEditable() {
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: "com.tencent.xinWeChat", appName: "微信") == true)
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: "com.tencent.xinWeChatBeta", appName: nil) == true)
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: nil, appName: "微信") == true)
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: nil, appName: "WeChat") == true)
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: "com.tencent.qq", appName: "QQ") == false)
+        #expect(AXTextReader.isAccessibilityRestrictedApp(bundleID: "com.apple.Notes", appName: "Notes") == false)
+
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.tencent.xinWeChat", appName: "微信") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.apple.Terminal", appName: "Terminal") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "dev.zed.Zed", appName: "Zed") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.parallels.desktop.console", appName: "Parallels Desktop") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.microsoft.rdc.macos", appName: "Windows App") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.youqu.todesk.mac", appName: "ToDesk") == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.apple.Safari", appName: "Safari") == false)
+
+        #expect(AXTextReader.isTerminalTarget(bundleID: "com.tencent.xinWeChat", appName: "微信", pid: nil) == false)
+
+        // Enhanced AX should ONLY be enabled for Chromium / Electron apps, never WeChat, password managers, or native AppKit apps.
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.tencent.xinWeChat",
+            appName: "微信",
+            frameworkEntries: ["Electron Framework.framework"]
+        ) == false)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.agilebits.onepassword7",
+            appName: "1Password",
+            frameworkEntries: ["Electron Framework.framework"]
+        ) == false)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.apple.Notes",
+            appName: "Notes",
+            frameworkEntries: []
+        ) == false)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.google.Chrome",
+            appName: "Google Chrome",
+            frameworkEntries: []
+        ) == true)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.example.customapp",
+            appName: "Custom Electron App",
+            frameworkEntries: ["Electron Framework.framework"]
+        ) == true)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.example.renamed",
+            appName: "Renamed Helper App",
+            frameworkEntries: ["App Helper (Renderer).app"]
+        ) == true)
     }
 }

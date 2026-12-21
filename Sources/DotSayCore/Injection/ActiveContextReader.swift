@@ -148,6 +148,7 @@ public enum ActiveContextReader {
 
         let canCaptureCursor = includeCursorContext
             && PermissionManager.accessibilityGranted
+            && !AXTextReader.isAccessibilityRestrictedApp(bundleID: bundleID, appName: rawAppName)
             && !isSensitiveContextApp(bundleID: bundleID, appName: rawAppName)
             && !isSensitiveWindowOrDocument(AXTextReader.focusedWindowTitle(for: frontApp?.processIdentifier))
 

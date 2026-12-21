@@ -6,13 +6,121 @@ public enum AXTextReader {
     private static let lock = NSLock()
     private static var enhancedPIDs = Set<pid_t>()
 
+    /// Apps whose Accessibility trees are intentionally restricted/hidden (e.g. WeChat 4.x Qt/anti-automation).
+    /// Probing AX or setting `AXEnhancedUserInterface` on them fails to locate editable inputs and can trigger
+    /// anti-automation window hiding or security warnings.
+    public static func isAccessibilityRestrictedApp(bundleID: String?, appName: String? = nil) -> Bool {
+        let lowerBundle = bundleID?.lowercased() ?? ""
+        if lowerBundle.contains("xinwechat") {
+            return true
+        }
+        let lowerName = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return lowerName == "wechat" || lowerName == "微信"
+    }
+
+    /// Apps where DotSay should assume a text field is ready for paste without probing Accessibility.
+    /// Includes AX-restricted apps (WeChat), terminals, custom canvas editors, and remote desktop / VM clients.
+    public static func shouldAssumeEditableApp(bundleID: String?, appName: String? = nil) -> Bool {
+        if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
+            return true
+        }
+        if isTerminalBundleID(bundleID) {
+            return true
+        }
+        let lowerBundle = bundleID?.lowercased() ?? ""
+        guard !lowerBundle.isEmpty else { return false }
+        let alwaysEditableHints = [
+            "zed", "jetbrains", "xcode",
+            "parallels", "vmware", "utmapp.utm",
+            "microsoft.rdc", "apple.screensharing",
+            "rustdesk", "todesk", "sunlogin",
+            "teamviewer", "anydesk", "moonlight",
+            "realvnc", "vncviewer"
+        ]
+        return alwaysEditableHints.contains(where: { lowerBundle.contains($0) })
+    }
+
+    /// Returns true only for Chromium / Electron apps that require `AXEnhancedUserInterface`
+    /// or `AXManualAccessibility` to expose their Accessibility text trees.
+    /// Prevents unnecessary AX mutations on native AppKit, Qt, password manager, and anti-automation apps.
+    public static func shouldEnableEnhancedAccessibility(
+        bundleID: String?,
+        appName: String? = nil,
+        frameworkEntries: [String] = []
+    ) -> Bool {
+        if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
+            return false
+        }
+        if ActiveContextReader.isPasswordManagerApp(bundleID: bundleID, appName: appName) {
+            return false
+        }
+
+        let lowerBundle = bundleID?.lowercased() ?? ""
+        let chromiumBundleHints = [
+            "com.google.chrome",
+            "org.chromium",
+            "com.microsoft.edgemac",
+            "com.brave.browser",
+            "company.thebrowser.",
+            "com.vivaldi.",
+            "com.operasoftware.",
+            "com.microsoft.vscode",
+            "com.todesktop.",
+            "com.tinyspeck.slackmacgap",
+            "com.hnc.discord",
+            "notion.id",
+            "com.electron.",
+            "com.tencent.qq",
+            "com.bytedance.feishu",
+            "com.alibaba.dingtalk"
+        ]
+        if chromiumBundleHints.contains(where: { lowerBundle.contains($0) }) {
+            return true
+        }
+
+        return frameworkEntries.contains { entry in
+            let lower = entry.lowercased()
+            return lower.contains("electron")
+                || lower.contains("chromium")
+                || lower.contains("chrome")
+                || lower.contains("helper (renderer)")
+                || lower.contains("nwjs")
+        }
+    }
+
+    private static func isAccessibilityRestrictedPID(_ pid: pid_t) -> Bool {
+        guard pid > 0, let app = NSRunningApplication(processIdentifier: pid) else {
+            return false
+        }
+        return isAccessibilityRestrictedApp(bundleID: app.bundleIdentifier, appName: app.localizedName)
+    }
+
     /// Enables Accessibility text trees in Electron / Chromium apps once per process (zero extra permissions).
     public static func enableEnhancedAccessibilityIfNeeded(pid: pid_t) {
         guard pid > 0 else { return }
-        let shouldSet: Bool = lock.withLock {
+        let shouldCheck: Bool = lock.withLock {
             enhancedPIDs.insert(pid).inserted
         }
-        guard shouldSet else { return }
+        guard shouldCheck else { return }
+
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        let frameworkEntries: [String]
+        if let bundleURL = app.bundleURL {
+            let frameworksURL = bundleURL
+                .appendingPathComponent("Contents", isDirectory: true)
+                .appendingPathComponent("Frameworks", isDirectory: true)
+            frameworkEntries = (try? FileManager.default.contentsOfDirectory(atPath: frameworksURL.path)) ?? []
+        } else {
+            frameworkEntries = []
+        }
+
+        guard shouldEnableEnhancedAccessibility(
+            bundleID: app.bundleIdentifier,
+            appName: app.localizedName,
+            frameworkEntries: frameworkEntries
+        ) else {
+            return
+        }
 
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
@@ -20,6 +128,9 @@ public enum AXTextReader {
     }
 
     public static func focusedElement(for pid: pid_t? = nil) -> AXUIElement? {
+        if let pid = pid, isAccessibilityRestrictedPID(pid) {
+            return nil
+        }
         let systemWide = AXUIElementCreateSystemWide()
         if let el = copyAXElement(from: systemWide, attribute: kAXFocusedUIElementAttribute as CFString) {
             return el
@@ -67,7 +178,7 @@ public enum AXTextReader {
     }
 
     public static func focusedWindowTitle(for pid: pid_t?) -> String? {
-        guard let pid = pid, pid > 0 else { return nil }
+        guard let pid = pid, pid > 0, !isAccessibilityRestrictedPID(pid) else { return nil }
         let axApp = AXUIElementCreateApplication(pid)
         guard let window = copyAXElement(from: axApp, attribute: kAXFocusedWindowAttribute as CFString) else {
             return nil
@@ -162,6 +273,9 @@ public enum AXTextReader {
         if isTerminalApp(bundleID: bundleID, appName: appName) {
             return true
         }
+        if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
+            return false
+        }
         return isFocusedElementTerminal(for: pid)
     }
 
@@ -215,11 +329,7 @@ public enum AXTextReader {
             return true
         }
 
-        let bundleID = frontApp?.bundleIdentifier?.lowercased() ?? ""
-        let alwaysEditableHints = [
-            "zed", "jetbrains", "xcode"
-        ]
-        if isTerminalBundleID(bundleID) || alwaysEditableHints.contains(where: { bundleID.contains($0) }) {
+        if shouldAssumeEditableApp(bundleID: frontApp?.bundleIdentifier, appName: frontApp?.localizedName) {
             return true
         }
 

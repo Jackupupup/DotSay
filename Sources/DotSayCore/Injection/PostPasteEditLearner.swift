@@ -255,13 +255,15 @@ public final class PostPasteEditLearner {
         suffixAnchor = ""
     }
 
-    /// Skips auto-learning in password managers, terminals, and sensitive windows/documents (e.g. `.env`, `.key`).
+    /// Skips auto-learning in accessibility-restricted apps (e.g. WeChat), password managers, terminals,
+    /// and sensitive windows/documents (e.g. `.env`, `.key`).
     public nonisolated static func shouldSkipObservation(
         bundleID: String?,
         appName: String?,
         windowTitle: String?
     ) -> Bool {
-        ActiveContextReader.isSensitiveContextApp(bundleID: bundleID, appName: appName)
+        AXTextReader.isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName)
+            || ActiveContextReader.isSensitiveContextApp(bundleID: bundleID, appName: appName)
             || ActiveContextReader.isSensitiveWindowOrDocument(windowTitle)
     }
 
@@ -273,7 +275,10 @@ public final class PostPasteEditLearner {
         }
         if let frontApp = NSWorkspace.shared.frontmostApplication,
            frontApp.processIdentifier == targetPID {
-            if Self.shouldSkipObservation(
+            if AXTextReader.isAccessibilityRestrictedApp(
+                bundleID: frontApp.bundleIdentifier,
+                appName: frontApp.localizedName
+            ) || Self.shouldSkipObservation(
                 bundleID: frontApp.bundleIdentifier,
                 appName: frontApp.localizedName,
                 windowTitle: AXTextReader.focusedWindowTitle(for: targetPID)
@@ -302,12 +307,15 @@ public final class PostPasteEditLearner {
 
         guard let frontApp = NSWorkspace.shared.frontmostApplication else { return }
         let pid = frontApp.processIdentifier
-        if Self.shouldSkipObservation(
+        if AXTextReader.isAccessibilityRestrictedApp(
+            bundleID: frontApp.bundleIdentifier,
+            appName: frontApp.localizedName
+        ) || Self.shouldSkipObservation(
             bundleID: frontApp.bundleIdentifier,
             appName: frontApp.localizedName,
             windowTitle: AXTextReader.focusedWindowTitle(for: pid)
         ) {
-            Self.logger.debug("Skipped sensitive app/window observation (pid=\(pid, privacy: .public))")
+            Self.logger.debug("Skipped sensitive/restricted app/window observation (pid=\(pid, privacy: .public))")
             return
         }
         AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: pid)
@@ -322,7 +330,10 @@ public final class PostPasteEditLearner {
                     Self.logger.debug("Aborted: frontmost app changed (pid=\(pid, privacy: .public))")
                     return
                 }
-                if Self.shouldSkipObservation(
+                if AXTextReader.isAccessibilityRestrictedApp(
+                    bundleID: currentFront.bundleIdentifier,
+                    appName: currentFront.localizedName
+                ) || Self.shouldSkipObservation(
                     bundleID: currentFront.bundleIdentifier,
                     appName: currentFront.localizedName,
                     windowTitle: AXTextReader.focusedWindowTitle(for: pid)
@@ -444,7 +455,10 @@ public final class PostPasteEditLearner {
             return
         }
 
-        if Self.shouldSkipObservation(
+        if AXTextReader.isAccessibilityRestrictedApp(
+            bundleID: frontApp.bundleIdentifier,
+            appName: frontApp.localizedName
+        ) || Self.shouldSkipObservation(
             bundleID: frontApp.bundleIdentifier,
             appName: frontApp.localizedName,
             windowTitle: AXTextReader.focusedWindowTitle(for: targetPID)

@@ -784,6 +784,13 @@ public final class HUDPanelController {
               let primaryHeight = NSScreen.screens.first?.frame.height else {
             return nil
         }
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           AXTextReader.isAccessibilityRestrictedApp(
+               bundleID: frontApp.bundleIdentifier,
+               appName: frontApp.localizedName
+           ) {
+            return nil
+        }
 
         let systemWide = AXUIElementCreateSystemWide()
         var focusRef: CFTypeRef?
