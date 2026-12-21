@@ -109,6 +109,51 @@ struct FailoverTests {
         #expect(overDeleted.allFailed == false)
     }
 
+    @Test func llmContextIsolationAddendumIsAttachedOnlyWhenContextExists() async {
+        let basePrompt = LLMConfig.defaultSystemPrompt
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil) == basePrompt)
+
+        let emptyContext = ActiveInputContext(appName: nil, beforeCursor: "   ", afterCursor: "")
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: emptyContext) == basePrompt)
+
+        let strippedOnlyContext = ActiveInputContext(appName: nil, beforeCursor: "[待校对语音文本]", afterCursor: "")
+        #expect(strippedOnlyContext.hasFormattedContext == false)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: strippedOnlyContext) == basePrompt)
+
+        let realContext = ActiveInputContext(appName: "Cursor", beforeCursor: "hello ", afterCursor: "")
+        let augmented = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext)
+        #expect(augmented.hasPrefix(basePrompt))
+        #expect(augmented.contains(LLMCorrector.contextIsolationSystemAddendum))
+
+        var profile = LLMProfile.bailianDefault(name: "主力")
+        profile.apiKey = "dummy-1"
+        let pipeline = LLMPipelineConfig(enabled: true, systemPrompt: basePrompt, profiles: [profile])
+
+        var seenPromptWithoutContext = ""
+        _ = await LLMCorrector.correctWithFailover(
+            text: "测试一下",
+            pipeline: pipeline,
+            context: nil,
+            runner: { input, _, prompt in
+                seenPromptWithoutContext = prompt
+                return input
+            }
+        )
+        #expect(seenPromptWithoutContext == basePrompt)
+
+        var seenPromptWithContext = ""
+        _ = await LLMCorrector.correctWithFailover(
+            text: "测试一下",
+            pipeline: pipeline,
+            context: realContext,
+            runner: { _, _, prompt in
+                seenPromptWithContext = prompt
+                return "测试一下"
+            }
+        )
+        #expect(seenPromptWithContext.contains(LLMCorrector.contextIsolationSystemAddendum))
+    }
+
     private func makeTonePCM(sampleCount: Int, amplitude: Int16 = 4000) -> Data {
         var data = Data(capacity: sampleCount * 2)
         for i in 0..<sampleCount {

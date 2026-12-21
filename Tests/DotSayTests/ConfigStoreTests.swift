@@ -327,6 +327,9 @@ struct ConfigStoreTests {
     }
 
     @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingCustomPrompt() throws {
+        #expect(!LLMConfig.defaultSystemPrompt.contains("[参考上下文"))
+        #expect(!LLMConfig.defaultSystemPrompt.contains("[待校对语音文本]"))
+
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DotSayTests-PromptMig-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

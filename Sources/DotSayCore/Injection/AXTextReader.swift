@@ -373,9 +373,13 @@ public enum AXTextReader {
             return false
         }
 
-        let container = resolveEditableContainer(from: focused)
-        if isEditableElement(focused) { return true }
-        if container !== focused && isEditableElement(container) { return true }
+        return isElementEditable(focused)
+    }
+
+    public static func isElementEditable(_ element: AXUIElement) -> Bool {
+        let container = resolveEditableContainer(from: element)
+        if isEditableElement(element) { return true }
+        if container !== element && isEditableElement(container) { return true }
         return false
     }
 
@@ -456,7 +460,12 @@ public enum AXTextReader {
 
     /// Reads text from native AppKit fields as well as Electron / Chromium / WebKit contenteditable editors,
     /// while refusing to misreport empty-field placeholder overlays as user-entered text.
-    public static func readText(of element: AXUIElement) -> String? {
+    /// Set `allowStaticTextFallback` to `false` when capturing cursor context so non-editable placeholder overlays
+    /// (which lack `AXPlaceholderValue` / `AXNumberOfCharacters`) are never scraped via child `AXStaticText` traversal.
+    public static func readText(
+        of element: AXUIElement,
+        allowStaticTextFallback: Bool = true
+    ) -> String? {
         let placeholder = placeholderText(of: element)
         func strippingPlaceholder(_ text: String) -> String {
             guard let ph = placeholder else { return text }
@@ -507,19 +516,21 @@ public enum AXTextReader {
         }
 
         // 4. Bounded recursive traversal of AXStaticText children (skipping known placeholder text)
-        var collected = ""
-        var visited = 0
-        collectStaticText(
-            from: element,
-            placeholder: placeholder,
-            depth: 0,
-            maxDepth: 10,
-            maxNodes: 200,
-            visited: &visited,
-            output: &collected
-        )
-        if !collected.isEmpty {
-            return strippingPlaceholder(collected)
+        if allowStaticTextFallback {
+            var collected = ""
+            var visited = 0
+            collectStaticText(
+                from: element,
+                placeholder: placeholder,
+                depth: 0,
+                maxDepth: 10,
+                maxNodes: 200,
+                visited: &visited,
+                output: &collected
+            )
+            if !collected.isEmpty {
+                return strippingPlaceholder(collected)
+            }
         }
 
         return directString.map(strippingPlaceholder)
