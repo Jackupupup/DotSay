@@ -572,16 +572,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    /// Ordered options for the start sound picker, with the default preset (`.marimba`) at the top.
-    public static let startSoundOptions: [SoundEffectPreset] = [
-        .marimba, .systemPop, .systemTink, .chimeRise, .chimeFall, .droplet, .softPop, .crystal, .none
-    ]
-
-    /// Ordered options for the stop sound picker, with the default preset (`.systemPop`) at the top.
-    public static let stopSoundOptions: [SoundEffectPreset] = [
-        .systemPop, .marimba, .systemTink, .chimeFall, .chimeRise, .droplet, .softPop, .crystal, .none
-    ]
-
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
         self = LLMPreset(rawValue: raw) ?? .custom
@@ -791,16 +781,6 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
     case custom
 
     public var id: String { rawValue }
-
-    /// Ordered options for the start sound picker, with the default preset (`.marimba`) at the top.
-    public static let startSoundOptions: [SoundEffectPreset] = [
-        .marimba, .systemPop, .systemTink, .chimeRise, .chimeFall, .droplet, .softPop, .crystal, .none
-    ]
-
-    /// Ordered options for the stop sound picker, with the default preset (`.systemPop`) at the top.
-    public static let stopSoundOptions: [SoundEffectPreset] = [
-        .systemPop, .marimba, .systemTink, .chimeFall, .chimeRise, .droplet, .softPop, .crystal, .none
-    ]
 
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""

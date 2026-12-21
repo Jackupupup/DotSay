@@ -184,6 +184,7 @@ struct FailoverTests {
         #expect(whisperPrompt == "DotSay, Antigravity")
         #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay, Antigravity", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "")
         #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay 很好用", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "DotSay 很好用")
+        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "  Hello DotSay \n", hotwords: [], prompt: nil) == "Hello DotSay")
 
         #expect(ASRProviderKind.doubaoStreaming.supportsCloudHotwords == true)
         #expect(ASRProviderKind.bailianMultimodal.supportsCloudHotwords == true)

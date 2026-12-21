@@ -91,8 +91,8 @@ public final class HTTPASRClient {
     }
 
     public static func sanitizeWhisperPromptEcho(text: String, hotwords: [String], prompt: String?) -> String {
-        guard let prompt = prompt, hotwords.count >= 2 else { return text }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prompt = prompt, hotwords.count >= 2 else { return trimmed }
         if trimmed.caseInsensitiveCompare(prompt) == .orderedSame {
             return ""
         }
