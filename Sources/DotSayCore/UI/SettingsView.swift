@@ -1180,10 +1180,33 @@ public struct SettingsView: View {
         vm.newRuleTarget = ""
     }
 
-    // MARK: - General Tab (Output, Context, Permissions & App)
+    // MARK: - General Tab (Launch, Output, Context & Permissions)
 
     private var generalTab: some View {
         Form {
+            Section("启动") {
+                Toggle("开机自启动", isOn: Binding(
+                    get: { launchAtLogin.isEnabled },
+                    set: { newValue in
+                        if case .success(.requiresApproval) = launchAtLogin.setEnabled(newValue) {
+                            launchAtLogin.openLoginItemsSettings()
+                        }
+                    }
+                ))
+                if launchAtLogin.requiresApproval {
+                    HStack {
+                        Text("需要在系统设置「登录项」中允许")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("打开登录项") {
+                            launchAtLogin.openLoginItemsSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             Section("上屏与胶囊") {
                 Toggle("完成后胶囊显示耗时", isOn: binding(\.behavior.showElapsedTime))
                 Toggle("无输入框时自动复制到剪贴板", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
@@ -1250,83 +1273,11 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("应用") {
-                HStack(spacing: 10) {
-                    if let icon = AppMetadata.appIconImage {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 24, height: 24)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(AppMetadata.displayName())
-                                .fontWeight(.medium)
-                            Text(AppMetadata.formattedVersion)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            if let release = updateChecker.availableRelease {
-                                Text("新版本 v\(release.version)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.accentColor.opacity(0.14))
-                                    )
-                            }
-                        }
-                        Text("Build \(AppMetadata.buildNumber)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(generalUpdateButtonTitle) {
-                        onOpenUpdateWindow()
-                    }
-                    .controlSize(.small)
-                }
-                Toggle("开机自启动", isOn: Binding(
-                    get: { launchAtLogin.isEnabled },
-                    set: { newValue in
-                        if case .success(.requiresApproval) = launchAtLogin.setEnabled(newValue) {
-                            launchAtLogin.openLoginItemsSettings()
-                        }
-                    }
-                ))
-                if launchAtLogin.requiresApproval {
-                    HStack {
-                        Text("需要在系统设置「登录项」中允许")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        Spacer()
-                        Button("打开登录项") {
-                            launchAtLogin.openLoginItemsSettings()
-                        }
-                        .controlSize(.small)
-                    }
-                }
-                HStack {
-                    Text("初次使用引导")
-                    Spacer()
-                    Button("打开引导…", action: onOpenOnboarding)
-                        .controlSize(.small)
-                }
-                HStack {
-                    Text("本地配置文件")
-                    Spacer()
-                    Button("在访达中显示") {
-                        NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
-                    }
-                    .controlSize(.small)
-                }
-            }
         }
         .formStyle(.grouped)
     }
 
-    // MARK: - About Tab (App Identity, Version & Updates)
+    // MARK: - About Tab (App Identity, Updates, Support & Links)
 
     private static let updateCheckTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -1342,12 +1293,13 @@ public struct SettingsView: View {
 
     private var aboutTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 aboutHeroCard
                 aboutUpdateCard
+                aboutSupportCard
                 aboutLinksCard
             }
-            .padding(18)
+            .padding(16)
         }
     }
 
@@ -1530,19 +1482,6 @@ public struct SettingsView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 20))
                 .foregroundStyle(.orange)
-        }
-    }
-
-    private var generalUpdateButtonTitle: String {
-        switch appUpdater.installState {
-        case .readyToInstall:
-            return "安装并重启…"
-        case .downloading, .verifying:
-            return "查看更新进度…"
-        case .installing:
-            return "正在安装…"
-        case .idle, .failed:
-            return updateChecker.availableRelease != nil ? "查看更新…" : "检查更新"
         }
     }
 
@@ -1729,6 +1668,40 @@ public struct SettingsView: View {
         case .failed(let message):
             return message
         }
+    }
+
+    private var aboutSupportCard: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("初次使用引导")
+                    .font(.system(size: 13))
+                Spacer()
+                Button("打开引导…", action: onOpenOnboarding)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            Divider().padding(.leading, 16)
+            HStack {
+                Text("本地配置文件")
+                    .font(.system(size: 13))
+                Spacer()
+                Button("在访达中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
+                }
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
     }
 
     private var aboutLinksCard: some View {
