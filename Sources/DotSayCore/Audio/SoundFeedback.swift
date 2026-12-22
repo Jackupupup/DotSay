@@ -8,32 +8,19 @@ public enum SoundFeedback {
     private static let defaultTailFadeDuration: Double = 0.012
     private static let defaultDecayRate: Double = 5.5
 
-    private struct ToneSpec {
-        let frequency: Double
-        let startTime: Double
-        let duration: Double
-        let amplitude: Double
-    }
-
-    /// Gentle rising two-note chime (E5 -> A5, 170 ms).
-    public static let startSoundData: Data = synthesizeChime(
-        totalDuration: 0.170,
-        tones: [
-            ToneSpec(frequency: 659.25, startTime: 0.000, duration: 0.110, amplitude: 0.58),
-            ToneSpec(frequency: 880.00, startTime: 0.052, duration: 0.118, amplitude: 0.58)
-        ],
+    /// Warm marimba cue for recording start (D5, 115 ms).
+    public static let startSoundData: Data = synthesizeMarimba(
+        totalDuration: 0.115,
+        frequency: 587.33,
+        amplitude: 0.65,
+        attackDuration: 0.003,
+        decayRate: 6.5,
+        tailFadeDuration: 0.010,
         targetRMS: 0.22
     )
 
-    /// Gentle falling two-note confirmation (G5 -> D5, 155 ms).
-    public static let stopSoundData: Data = synthesizeChime(
-        totalDuration: 0.155,
-        tones: [
-            ToneSpec(frequency: 783.99, startTime: 0.000, duration: 0.100, amplitude: 0.58),
-            ToneSpec(frequency: 587.33, startTime: 0.048, duration: 0.107, amplitude: 0.58)
-        ],
-        targetRMS: 0.22
-    )
+    /// Normalized macOS system Pop cue for recording stop.
+    public static let stopSoundData: Data? = loadSystemSoundWAV(named: "Pop", targetRMS: 0.22)
 
     /// Soft low downward glide (420 Hz -> 320 Hz, 95 ms).
     public static let cancelSoundData: Data = synthesizeGlide(
@@ -48,94 +35,26 @@ public enum SoundFeedback {
         targetRMS: 0.20
     )
 
-    private static let dropletSoundData: Data = synthesizeGlide(
-        totalDuration: 0.085,
-        startFrequency: 520.0,
-        endFrequency: 760.0,
-        amplitude: 0.60,
-        curveExponent: 0.75,
-        attackDuration: 0.005,
-        decayRate: 5.0,
-        tailFadeDuration: 0.010,
-        targetRMS: 0.22
-    )
-
-    private static let softPopSoundData: Data = synthesizeGlide(
-        totalDuration: 0.065,
-        startFrequency: 260.0,
-        endFrequency: 540.0,
-        amplitude: 0.62,
-        curveExponent: 1.0,
-        attackDuration: 0.004,
-        decayRate: 6.0,
-        tailFadeDuration: 0.010,
-        targetRMS: 0.24
-    )
-
-    private static let marimbaSoundData: Data = synthesizeMarimba(
-        totalDuration: 0.115,
-        frequency: 587.33,
-        amplitude: 0.65,
-        attackDuration: 0.003,
-        decayRate: 6.5,
-        tailFadeDuration: 0.010,
-        targetRMS: 0.22
-    )
-
-    private static let crystalSoundData: Data = synthesizeCrystal(
-        totalDuration: 0.135,
-        frequency: 1046.50,
-        amplitude: 0.48,
-        attackDuration: 0.006,
-        decayRate: 5.0,
-        tailFadeDuration: 0.014,
-        targetRMS: 0.19
-    )
-
-    private static let presetCache: [SoundEffectPreset: Data] = {
-        var cache: [SoundEffectPreset: Data] = [
-            .chimeRise: startSoundData,
-            .chimeFall: stopSoundData,
-            .droplet: dropletSoundData,
-            .softPop: softPopSoundData,
-            .marimba: marimbaSoundData,
-            .crystal: crystalSoundData
-        ]
-        if let pop = loadSystemSoundWAV(named: "Pop", targetRMS: 0.22) {
-            cache[.systemPop] = pop
-        }
-        if let tink = loadSystemSoundWAV(named: "Tink", targetRMS: 0.18) {
-            cache[.systemTink] = tink
-        }
-        return cache
-    }()
-
-    public static func wavData(for preset: SoundEffectPreset) -> Data? {
-        guard preset != .none else { return nil }
-        return presetCache[preset]
-    }
-
-    private static func fallbackSystemSoundName(for preset: SoundEffectPreset) -> String? {
-        switch preset {
-        case .systemPop: return "Pop"
-        case .systemTink: return "Tink"
-        default: return nil
-        }
-    }
-
     @MainActor
     private static var activeSounds: [NSSound] = []
 
     @MainActor
     public static func playStart(behavior: BehaviorConfig) {
         guard behavior.playSoundEffects else { return }
-        play(preset: behavior.startSound, volume: effectiveGain(for: behavior.soundVolume))
+        play(data: startSoundData, volume: effectiveGain(for: behavior.soundVolume))
     }
 
     @MainActor
     public static func playStop(behavior: BehaviorConfig) {
         guard behavior.playSoundEffects else { return }
-        play(preset: behavior.stopSound, volume: effectiveGain(for: behavior.soundVolume))
+        let volume = effectiveGain(for: behavior.soundVolume)
+        guard volume > 0 else { return }
+        if let data = stopSoundData {
+            play(data: data, volume: volume)
+        } else if let named = NSSound(named: NSSound.Name("Pop")) {
+            let copy = (named.copy() as? NSSound) ?? named
+            retainAndPlay(copy, volume: volume)
+        }
     }
 
     @MainActor
@@ -145,20 +64,8 @@ public enum SoundFeedback {
     }
 
     @MainActor
-    public static func preview(preset: SoundEffectPreset, volume: Double) {
-        play(preset: preset, volume: effectiveGain(for: volume))
-    }
-
-    @MainActor
-    private static func play(preset: SoundEffectPreset, volume: Float) {
-        guard preset != .none, volume > 0 else { return }
-        if let data = wavData(for: preset) {
-            play(data: data, volume: volume)
-        } else if let name = fallbackSystemSoundName(for: preset),
-                  let named = NSSound(named: NSSound.Name(name)) {
-            let copy = (named.copy() as? NSSound) ?? named
-            retainAndPlay(copy, volume: volume)
-        }
+    public static func previewStart(volume: Double) {
+        play(data: startSoundData, volume: effectiveGain(for: volume))
     }
 
     private static func effectiveGain(for volume: Double, scale: Double = 1.0) -> Float {
@@ -255,36 +162,6 @@ public enum SoundFeedback {
 
     // MARK: - Synthesis
 
-    private static func synthesizeChime(totalDuration: Double, tones: [ToneSpec], targetRMS: Double) -> Data {
-        let totalSamples = Int((totalDuration * sampleRate).rounded())
-        var buffer = [Double](repeating: 0.0, count: totalSamples)
-
-        for tone in tones {
-            let startIndex = max(0, Int((tone.startTime * sampleRate).rounded()))
-            let toneSamples = Int((tone.duration * sampleRate).rounded())
-            let omega = 2.0 * Double.pi * tone.frequency
-
-            for i in 0..<toneSamples {
-                let index = startIndex + i
-                if index >= totalSamples { break }
-
-                let t = Double(i) / sampleRate
-                let env = envelope(
-                    t: t,
-                    duration: tone.duration,
-                    attackDuration: defaultAttackDuration,
-                    decayRate: defaultDecayRate,
-                    tailFadeDuration: defaultTailFadeDuration
-                )
-                let phase = omega * t
-                let wave = (sin(phase) + 0.12 * sin(2.0 * phase)) / 1.12
-                buffer[index] += tone.amplitude * env * wave
-            }
-        }
-
-        return encodeWAV(samples: buffer, targetRMS: targetRMS)
-    }
-
     private static func synthesizeGlide(
         totalDuration: Double,
         startFrequency: Double,
@@ -345,36 +222,6 @@ public enum SoundFeedback {
             )
             let overtone = 0.18 * exp(-28.0 * t) * sin(4.0 * phase)
             let wave = (sin(phase) + overtone) / 1.18
-            buffer[i] = amplitude * env * wave
-        }
-
-        return encodeWAV(samples: buffer, targetRMS: targetRMS)
-    }
-
-    private static func synthesizeCrystal(
-        totalDuration: Double,
-        frequency: Double,
-        amplitude: Double,
-        attackDuration: Double,
-        decayRate: Double,
-        tailFadeDuration: Double,
-        targetRMS: Double
-    ) -> Data {
-        let totalSamples = Int((totalDuration * sampleRate).rounded())
-        var buffer = [Double](repeating: 0.0, count: totalSamples)
-        let omega = 2.0 * Double.pi * frequency
-
-        for i in 0..<totalSamples {
-            let t = Double(i) / sampleRate
-            let phase = omega * t
-            let env = envelope(
-                t: t,
-                duration: totalDuration,
-                attackDuration: attackDuration,
-                decayRate: decayRate,
-                tailFadeDuration: tailFadeDuration
-            )
-            let wave = (sin(phase) + 0.15 * sin(2.0 * phase) + 0.06 * sin(3.0 * phase)) / 1.21
             buffer[i] = amplitude * env * wave
         }
 

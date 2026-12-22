@@ -42,7 +42,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
   Automatically learns from corrections you type right after dictation (automatically skipping password fields, password managers, terminals, and sensitive windows like `.env`), with one-click undo; word replacement stays strictly local by default, with an optional opt-in toggle in **Settings → Dictionary** to send hotwords to Volcengine Doubao ASR.
 - **Thoughtful Everyday Polish**
   - Searchable local history with original-vs-polished diff view and one-click copy.
-  - Built-in sound presets with independent start/stop chimes and volume control.
+  - Subtle built-in start/stop sound cues with toggle and volume control.
   - Automatic system audio ducking or muting during dictation, with automatic restoration.
   - Optional Launch at Login.
 

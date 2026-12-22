@@ -319,54 +319,9 @@ public enum AudioDuckingMode: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
-public enum SoundEffectPreset: String, Codable, CaseIterable, Identifiable, Sendable {
-    case none
-    case systemPop
-    case systemTink
-    case chimeRise
-    case chimeFall
-    case droplet
-    case softPop
-    case marimba
-    case crystal
-
-    public var id: String { rawValue }
-
-    /// Ordered options for the start sound picker, with the default preset (`.marimba`) at the top.
-    public static let startSoundOptions: [SoundEffectPreset] = [
-        .marimba, .systemPop, .systemTink, .chimeRise, .chimeFall, .droplet, .softPop, .crystal, .none
-    ]
-
-    /// Ordered options for the stop sound picker, with the default preset (`.systemPop`) at the top.
-    public static let stopSoundOptions: [SoundEffectPreset] = [
-        .systemPop, .marimba, .systemTink, .chimeFall, .chimeRise, .droplet, .softPop, .crystal, .none
-    ]
-
-    public init(from decoder: Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = SoundEffectPreset(rawValue: raw) ?? .chimeRise
-    }
-
-    public var displayName: String {
-        switch self {
-        case .none: return "无"
-        case .systemPop: return "经典咕噜"
-        case .systemTink: return "经典轻敲"
-        case .chimeRise: return "轻柔上扬"
-        case .chimeFall: return "柔和落音"
-        case .droplet: return "水滴轻点"
-        case .softPop: return "轻盈气泡"
-        case .marimba: return "温润木琴"
-        case .crystal: return "清脆微铃"
-        }
-    }
-}
-
 public struct BehaviorConfig: Codable, Equatable, Sendable {
     public var audioDucking: AudioDuckingMode
     public var playSoundEffects: Bool
-    public var startSound: SoundEffectPreset
-    public var stopSound: SoundEffectPreset
     public var soundVolume: Double
     public var removeTrailingPeriod: Bool
     public var showElapsedTime: Bool
@@ -380,8 +335,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     public init(
         audioDucking: AudioDuckingMode = .off,
         playSoundEffects: Bool = true,
-        startSound: SoundEffectPreset = .marimba,
-        stopSound: SoundEffectPreset = .systemPop,
         soundVolume: Double = 0.40,
         removeTrailingPeriod: Bool = true,
         showElapsedTime: Bool = true,
@@ -394,8 +347,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     ) {
         self.audioDucking = audioDucking
         self.playSoundEffects = playSoundEffects
-        self.startSound = startSound
-        self.stopSound = stopSound
         self.soundVolume = min(1.0, max(0.0, soundVolume))
         self.removeTrailingPeriod = removeTrailingPeriod
         self.showElapsedTime = showElapsedTime
@@ -408,7 +359,7 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case audioDucking, playSoundEffects, startSound, stopSound, soundVolume
+        case audioDucking, playSoundEffects, soundVolume
         case removeTrailingPeriod, showElapsedTime, copyToClipboardWhenNoTextInput, pasteRestoreDelayMs
         case selectedInputDeviceUID, includeAppContext, includeCursorContext, autoCheckForUpdates
     }
@@ -417,8 +368,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.audioDucking = try c.decodeIfPresent(AudioDuckingMode.self, forKey: .audioDucking) ?? .off
         self.playSoundEffects = try c.decodeIfPresent(Bool.self, forKey: .playSoundEffects) ?? true
-        self.startSound = try c.decodeIfPresent(SoundEffectPreset.self, forKey: .startSound) ?? .marimba
-        self.stopSound = try c.decodeIfPresent(SoundEffectPreset.self, forKey: .stopSound) ?? .systemPop
         let decodedVolume = try c.decodeIfPresent(Double.self, forKey: .soundVolume) ?? 0.40
         self.soundVolume = min(1.0, max(0.0, decodedVolume))
         self.removeTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .removeTrailingPeriod) ?? true

@@ -215,7 +215,7 @@ struct ConfigStoreTests {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
 
-        // Legacy JSON missing startSound, stopSound, soundVolume -> defaults
+        // Legacy JSON missing soundVolume -> default 0.40
         let legacyJSON = """
         {
           "audioDucking": "off",
@@ -223,19 +223,30 @@ struct ConfigStoreTests {
         }
         """
         let legacy = try decoder.decode(BehaviorConfig.self, from: Data(legacyJSON.utf8))
-        #expect(legacy.startSound == .marimba)
-        #expect(legacy.stopSound == .systemPop)
         #expect(abs(legacy.soundVolume - 0.40) < 0.0001)
+
+        // Legacy JSON containing obsolete startSound/stopSound decodes cleanly and drops them on re-encode
+        let legacyWithPresetsJSON = """
+        {
+          "audioDucking": "off",
+          "playSoundEffects": true,
+          "startSound": "droplet",
+          "stopSound": "softPop",
+          "soundVolume": 0.55
+        }
+        """
+        let migrated = try decoder.decode(BehaviorConfig.self, from: Data(legacyWithPresetsJSON.utf8))
+        #expect(abs(migrated.soundVolume - 0.55) < 0.0001)
+        let migratedEncoded = try encoder.encode(migrated)
+        let migratedJSON = String(decoding: migratedEncoded, as: UTF8.self)
+        #expect(!migratedJSON.contains("\"startSound\""))
+        #expect(!migratedJSON.contains("\"stopSound\""))
 
         // Custom round-trip
         var custom = legacy
-        custom.startSound = .droplet
-        custom.stopSound = .softPop
         custom.soundVolume = 0.65
         let encoded = try encoder.encode(custom)
         let decoded = try decoder.decode(BehaviorConfig.self, from: encoded)
-        #expect(decoded.startSound == .droplet)
-        #expect(decoded.stopSound == .softPop)
         #expect(abs(decoded.soundVolume - 0.65) < 0.0001)
 
         // Clamping out-of-range volume

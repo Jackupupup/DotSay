@@ -345,7 +345,6 @@ public final class DictationCoordinator: ObservableObject {
         activeASRSession = streamingSession
 
         let willPlayStartSound = audioPolicy.shouldPlayChimes
-            && behavior.startSound != .none
             && behavior.soundVolume > 0.001
         let initialMuteMs = (willPlayStartSound && AudioDeviceManager.isDefaultOutputBuiltInSpeaker()) ? 85 : 0
         if let inputVol = AudioDeviceManager.inputVolumeScalar(forUID: behavior.selectedInputDeviceUID),

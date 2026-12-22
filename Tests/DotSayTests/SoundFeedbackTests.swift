@@ -17,22 +17,17 @@ struct SoundFeedbackTests {
         return Int16(bitPattern: raw)
     }
 
-    @Test("None preset returns nil WAV data")
-    func nonePresetReturnsNil() {
-        #expect(SoundFeedback.wavData(for: .none) == nil)
-    }
-
-    @Test("All audible presets and cancel tone are valid PCM WAVs with non-zero signal and clean tail")
-    func validPresetPayloads() {
-        var payloads: [(String, Data)] = []
-        for preset in SoundEffectPreset.allCases where preset != .none {
-            let wav = SoundFeedback.wavData(for: preset)
-            #expect(wav != nil, "\(preset.rawValue) should provide WAV data")
-            if let wav {
-                payloads.append((preset.rawValue, wav))
-            }
+    @Test("All built-in sound cues are valid PCM WAVs with non-zero signal and clean tail")
+    func validBuiltInPayloads() {
+        guard let stopData = SoundFeedback.stopSoundData else {
+            Issue.record("stopSoundData missing WAV data")
+            return
         }
-        payloads.append(("cancel", SoundFeedback.cancelSoundData))
+        let payloads: [(String, Data)] = [
+            ("start", SoundFeedback.startSoundData),
+            ("stop", stopData),
+            ("cancel", SoundFeedback.cancelSoundData)
+        ]
 
         for (label, data) in payloads {
             #expect(data.count > 44, "\(label) WAV must exceed 44-byte header")
@@ -87,44 +82,21 @@ struct SoundFeedbackTests {
         return count > 0 ? sqrt(sumSq / Double(count)) : 0
     }
 
-    @Test("Start and stop default chimes match RMS loudness and all presets are normalized")
-    func loudnessNormalizedAcrossPresets() {
+    @Test("Built-in start, stop, and cancel sounds are loudness normalized")
+    func loudnessNormalizedAcrossBuiltInSounds() {
+        guard let stopData = SoundFeedback.stopSoundData else {
+            Issue.record("stopSoundData missing WAV data")
+            return
+        }
         let startRMS = activeWindowRMS(of: SoundFeedback.startSoundData)
-        let stopRMS = activeWindowRMS(of: SoundFeedback.stopSoundData)
+        let stopRMS = activeWindowRMS(of: stopData)
+        let cancelRMS = activeWindowRMS(of: SoundFeedback.cancelSoundData)
+
         let relativeDiff = abs(startRMS - stopRMS) / max(startRMS, stopRMS)
-        #expect(relativeDiff <= 0.05, "start/stop RMS mismatch: start=\(startRMS), stop=\(stopRMS)")
+        #expect(relativeDiff <= 0.10, "start/stop RMS mismatch: start=\(startRMS), stop=\(stopRMS)")
 
-        if let popWAV = SoundFeedback.wavData(for: .systemPop) {
-            let popRMS = activeWindowRMS(of: popWAV)
-            let popDiff = abs(popRMS - startRMS) / max(popRMS, startRMS)
-            #expect(popDiff <= 0.10, "systemPop/chimeRise RMS mismatch: pop=\(popRMS), start=\(startRMS)")
-        } else {
-            Issue.record("systemPop missing WAV data")
+        for (label, rms) in [("start", startRMS), ("stop", stopRMS), ("cancel", cancelRMS)] {
+            #expect(rms >= 0.16 && rms <= 0.27, "\(label) RMS \(rms) out of normalized range [0.16, 0.27]")
         }
-
-        for preset in SoundEffectPreset.allCases where preset != .none {
-            guard let wav = SoundFeedback.wavData(for: preset) else {
-                Issue.record("\(preset.rawValue) missing WAV data")
-                continue
-            }
-            let rms = activeWindowRMS(of: wav)
-            #expect(rms >= 0.16 && rms <= 0.27, "\(preset.rawValue) RMS \(rms) out of normalized range [0.16, 0.27]")
-        }
-    }
-
-    @Test("Start and stop sound picker lists place defaults first and include every preset")
-    func pickerListsPlaceDefaultsFirst() {
-        let allSet = Set(SoundEffectPreset.allCases)
-        #expect(SoundEffectPreset.startSoundOptions.first == BehaviorConfig().startSound)
-        #expect(SoundEffectPreset.startSoundOptions.first == .marimba)
-        #expect(SoundEffectPreset.startSoundOptions.last == SoundEffectPreset.none)
-        #expect(Set(SoundEffectPreset.startSoundOptions) == allSet)
-        #expect(SoundEffectPreset.startSoundOptions.count == SoundEffectPreset.allCases.count)
-
-        #expect(SoundEffectPreset.stopSoundOptions.first == BehaviorConfig().stopSound)
-        #expect(SoundEffectPreset.stopSoundOptions.first == .systemPop)
-        #expect(SoundEffectPreset.stopSoundOptions.last == SoundEffectPreset.none)
-        #expect(Set(SoundEffectPreset.stopSoundOptions) == allSet)
-        #expect(SoundEffectPreset.stopSoundOptions.count == SoundEffectPreset.allCases.count)
     }
 }

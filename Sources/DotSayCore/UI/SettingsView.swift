@@ -902,64 +902,6 @@ public struct SettingsView: View {
                 Toggle("播放提示音", isOn: binding(\.behavior.playSoundEffects))
 
                 if store.config.behavior.playSoundEffects {
-                    HStack(spacing: 8) {
-                        Text("唤出提示音")
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { store.config.behavior.startSound },
-                            set: { newValue in
-                                guard newValue != store.config.behavior.startSound else { return }
-                                store.update { $0.behavior.startSound = newValue }
-                                SoundFeedback.preview(preset: newValue, volume: store.config.behavior.soundVolume)
-                            }
-                        )) {
-                            soundPickerOptions(SoundEffectPreset.startSoundOptions)
-                        }
-                        .labelsHidden()
-                        .frame(width: 120)
-
-                        Button {
-                            SoundFeedback.preview(
-                                preset: store.config.behavior.startSound,
-                                volume: store.config.behavior.soundVolume
-                            )
-                        } label: {
-                            Image(systemName: "speaker.wave.2")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(store.config.behavior.startSound == .none)
-                        .help("试听")
-                    }
-
-                    HStack(spacing: 8) {
-                        Text("结束提示音")
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { store.config.behavior.stopSound },
-                            set: { newValue in
-                                guard newValue != store.config.behavior.stopSound else { return }
-                                store.update { $0.behavior.stopSound = newValue }
-                                SoundFeedback.preview(preset: newValue, volume: store.config.behavior.soundVolume)
-                            }
-                        )) {
-                            soundPickerOptions(SoundEffectPreset.stopSoundOptions)
-                        }
-                        .labelsHidden()
-                        .frame(width: 120)
-
-                        Button {
-                            SoundFeedback.preview(
-                                preset: store.config.behavior.stopSound,
-                                volume: store.config.behavior.soundVolume
-                            )
-                        } label: {
-                            Image(systemName: "speaker.wave.2")
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(store.config.behavior.stopSound == .none)
-                        .help("试听")
-                    }
-
                     HStack(spacing: 10) {
                         Text("提示音量")
                         Spacer()
@@ -975,10 +917,7 @@ public struct SettingsView: View {
                             step: 0.05,
                             onEditingChanged: { editing in
                                 guard !editing else { return }
-                                let sample = store.config.behavior.startSound != .none
-                                    ? store.config.behavior.startSound
-                                    : store.config.behavior.stopSound
-                                SoundFeedback.preview(preset: sample, volume: store.config.behavior.soundVolume)
+                                SoundFeedback.previewStart(volume: store.config.behavior.soundVolume)
                             }
                         )
                         .frame(width: 150)
@@ -992,17 +931,6 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    // MARK: - Sound Picker Helper
-
-    @ViewBuilder
-    private func soundPickerOptions(_ options: [SoundEffectPreset]) -> some View {
-        ForEach(options.filter { $0 != .none }) { preset in
-            Text(preset.displayName).tag(preset)
-        }
-        Divider()
-        Text(SoundEffectPreset.none.displayName).tag(SoundEffectPreset.none)
     }
 
     // MARK: - General Tab (Launch, Output, Context & Permissions)
