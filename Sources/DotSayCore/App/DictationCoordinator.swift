@@ -674,20 +674,22 @@ public final class DictationCoordinator: ObservableObject {
                 asrResult.providerName,
                 usedLLMProviderName ?? "none"
             )
-            let shouldCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput
+            var didCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput
                 && !AXTextReader.hasFocusedEditableInput()
 
             if !finalText.isEmpty {
-                if shouldCopyOnly {
+                if didCopyOnly {
                     SmartPaster.copyOnly(finalText)
                 } else {
-                    let textToPaste = SmartPaster.pasteSanitized(
+                    let pasteResult = await SmartPaster.insertSanitized(
                         finalText,
                         restoreDelayMs: cfg.behavior.pasteRestoreDelayMs
                     )
-                    if cfg.dictionary.autoLearnEnabled && !textToPaste.isEmpty {
+                    if pasteResult.method == .copiedFallback {
+                        didCopyOnly = true
+                    } else if cfg.dictionary.autoLearnEnabled && !pasteResult.text.isEmpty {
                         self.editLearner.beginObservation(
-                            pastedText: textToPaste,
+                            pastedText: pasteResult.text,
                             rawASRText: asrResult.text,
                             appliedHits: allAppliedHits,
                             onRollbackSession: { [weak self] sid in
@@ -708,7 +710,7 @@ public final class DictationCoordinator: ObservableObject {
                     appName: capturedContext?.appName,
                     asrModelName: asrResult.providerName,
                     llmModelName: usedLLMProviderName,
-                    copiedOnly: shouldCopyOnly
+                    copiedOnly: didCopyOnly
                 ))
             }
 
@@ -720,7 +722,7 @@ public final class DictationCoordinator: ObservableObject {
 
             if let warning = warningMessage {
                 self.hudController.showToast(warning, isWarning: true, duration: 1.8)
-            } else if shouldCopyOnly && !finalText.isEmpty {
+            } else if didCopyOnly && !finalText.isEmpty {
                 let message = cfg.behavior.showElapsedTime
                     ? String(format: "已复制到剪贴板 · %.1fs", elapsed)
                     : "已复制到剪贴板"

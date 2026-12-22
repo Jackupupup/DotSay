@@ -300,7 +300,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let delayMs = configStore.config.behavior.pasteRestoreDelayMs
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 60_000_000)
-            _ = SmartPaster.pasteSanitized(text, restoreDelayMs: delayMs)
+            let result = await SmartPaster.insertSanitized(text, restoreDelayMs: delayMs)
+            if result.method == .copiedFallback {
+                coordinator.hudController.showToast("已复制到剪贴板", isWarning: false, duration: 1.4)
+            }
         }
     }
 

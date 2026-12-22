@@ -149,16 +149,102 @@ public enum AXTextReader {
         AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
+    public enum RemoteServiceHostMatch: Equatable, Sendable {
+        case matchesHost
+        case belongsToDifferentHost
+        case unknownHost
+    }
+
+    /// Returns true for macOS out-of-process XPC UI hosts such as `openAndSavePanelService`
+    /// whose focused UI elements belong to a separate PID from the frontmost regular application.
+    public static func isRemoteXPCUIService(
+        bundleID: String?,
+        bundlePath: String? = nil,
+        activationPolicy: NSApplication.ActivationPolicy? = nil
+    ) -> Bool {
+        if activationPolicy == .regular {
+            return false
+        }
+        let lowerBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerBundle == "com.apple.appkit.xpc.openandsavepanelservice"
+            || lowerBundle == "com.apple.security.pboxd"
+            || lowerBundle.contains(".xpc.") {
+            return true
+        }
+        let lowerPath = bundlePath?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return lowerPath.hasSuffix(".xpc") || lowerPath.contains(".xpc/")
+    }
+
+    /// Matches macOS ViewBridge service names (e.g. `"Open and Save Panel Service (Antigravity)"`)
+    /// against the frontmost host application's localized name.
+    public static func matchRemoteServiceHost(serviceName: String?, hostAppName: String?) -> RemoteServiceHostMatch {
+        guard let rawService = serviceName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawService.isEmpty,
+              let rawHost = hostAppName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty,
+              rawService.hasSuffix(")"),
+              let openParen = rawService.range(of: "(", options: .backwards) else {
+            return .unknownHost
+        }
+        let innerStart = openParen.upperBound
+        let innerEnd = rawService.index(before: rawService.endIndex)
+        guard innerStart < innerEnd else {
+            return .unknownHost
+        }
+        let owner = rawService[innerStart..<innerEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty else {
+            return .unknownHost
+        }
+        return owner.lowercased() == rawHost.lowercased() ? .matchesHost : .belongsToDifferentHost
+    }
+
+    public static func elementPID(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else {
+            return nil
+        }
+        return pid
+    }
+
+    public static func isRemoteXPCUIServicePID(_ pid: pid_t) -> Bool {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier,
+              let app = NSRunningApplication(processIdentifier: pid) else {
+            return false
+        }
+        return isRemoteXPCUIService(
+            bundleID: app.bundleIdentifier,
+            bundlePath: app.bundleURL?.path,
+            activationPolicy: app.activationPolicy
+        )
+    }
+
     public static func focusedElement(for pid: pid_t? = nil) -> AXUIElement? {
         if let pid = pid, isAccessibilityRestrictedPID(pid) {
             return nil
         }
+        var remoteSystemWideCandidate: AXUIElement?
         let systemWide = AXUIElementCreateSystemWide()
         if let el = copyAXElement(from: systemWide, attribute: kAXFocusedUIElementAttribute as CFString) {
             if let expectedPID = pid, expectedPID > 0 {
                 var actualPID: pid_t = 0
-                if AXUIElementGetPid(el, &actualPID) == .success && actualPID == expectedPID {
-                    return el
+                if AXUIElementGetPid(el, &actualPID) == .success {
+                    if actualPID == expectedPID {
+                        return el
+                    }
+                    if isRemoteXPCUIServicePID(actualPID) {
+                        let match = matchRemoteServiceHost(
+                            serviceName: NSRunningApplication(processIdentifier: actualPID)?.localizedName,
+                            hostAppName: NSRunningApplication(processIdentifier: expectedPID)?.localizedName
+                        )
+                        switch match {
+                        case .matchesHost:
+                            return el
+                        case .unknownHost:
+                            remoteSystemWideCandidate = el
+                        case .belongsToDifferentHost:
+                            break
+                        }
+                    }
                 }
             } else {
                 return el
@@ -170,7 +256,7 @@ public enum AXTextReader {
                 return el
             }
         }
-        return nil
+        return remoteSystemWideCandidate
     }
 
     public static func roleName(of element: AXUIElement) -> String {
@@ -313,6 +399,7 @@ public enum AXTextReader {
         let preferredRoles: Set<String> = [
             kAXTextAreaRole as String,
             kAXTextFieldRole as String,
+            "AXSearchField",
             kAXComboBoxRole as String
         ]
         let wrapperRoles: Set<String> = [
@@ -342,6 +429,80 @@ public enum AXTextReader {
             current = parent
         }
         return element
+    }
+
+    public static func isSingleLineTextElement(_ element: AXUIElement) -> Bool {
+        let container = resolveEditableContainer(from: element)
+        let role = roleName(of: container)
+        return role == (kAXTextFieldRole as String)
+            || role == "AXSearchField"
+            || role == (kAXComboBoxRole as String)
+    }
+
+    public static func isInsideNativeModalSheet(_ element: AXUIElement) -> Bool {
+        var current: AXUIElement? = element
+        for _ in 0..<8 {
+            guard let el = current else { break }
+            let role = roleName(of: el)
+            if role == (kAXSheetRole as String) {
+                return true
+            }
+            if role == "AXWebArea" || role == (kAXWindowRole as String) {
+                return false
+            }
+            current = copyAXElement(from: el, attribute: kAXParentAttribute as CFString)
+        }
+        return false
+    }
+
+    public static func shouldPreferDirectAXInsertion(for element: AXUIElement, hostPID: pid_t?) -> Bool {
+        if let elPID = elementPID(of: element),
+           isRemoteXPCUIServicePID(elPID),
+           elPID != hostPID {
+            return true
+        }
+        return isSingleLineTextElement(element) && isInsideNativeModalSheet(element)
+    }
+
+    public static func spliceUTF16(_ base: String, utf16Range: Range<Int>, replacement: String) -> String {
+        let ns = base as NSString
+        let totalLen = ns.length
+        let start = max(0, min(utf16Range.lowerBound, totalLen))
+        let end = max(start, min(utf16Range.upperBound, totalLen))
+        return ns.replacingCharacters(in: NSRange(location: start, length: end - start), with: replacement)
+    }
+
+    public static func verifyDirectInsertion(
+        inserted: String,
+        beforeText: String?,
+        beforeRange: Range<Int>?,
+        afterText: String?,
+        afterRange: Range<Int>?
+    ) -> Bool {
+        guard let afterText = afterText else { return false }
+        if let beforeText = beforeText, let beforeRange = beforeRange {
+            let expected = spliceUTF16(beforeText, utf16Range: beforeRange, replacement: inserted)
+            if afterText == expected {
+                if expected == beforeText && !beforeRange.isEmpty {
+                    return afterRange?.isEmpty == true
+                }
+                return true
+            }
+            return afterText != beforeText && !afterText.isEmpty
+        }
+        if beforeRange == nil {
+            return beforeText != nil && afterText != beforeText && !afterText.isEmpty
+        }
+        return false
+    }
+
+    @discardableResult
+    public static func setSelectedTextRange(_ utf16Range: Range<Int>, of element: AXUIElement) -> Bool {
+        let lower = max(0, utf16Range.lowerBound)
+        let length = max(0, utf16Range.count)
+        var cfRange = CFRange(location: lower, length: length)
+        guard let value = AXValueCreate(.cfRange, &cfRange) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
     /// Conservatively checks whether the currently focused element accepts text input.
