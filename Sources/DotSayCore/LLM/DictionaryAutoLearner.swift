@@ -86,12 +86,150 @@ public enum DictionaryQuickAddParser {
 public enum DictionaryAutoLearner {
     public static let pendingMaxAgeSeconds: TimeInterval = 30 * 24 * 60 * 60
     public static let maxPendingCount = 100
+    public static let maxSuppressedCount = 200
     public static let revertSelfHealThreshold = 2
 
+    public static func pairKey(source: String, target: String) -> String {
+        "\(source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())\u{1F}\(target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+
+    public static func isSuppressed(source: String, target: String, in config: DictionaryConfig) -> Bool {
+        let sLower = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tLower = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return config.suppressedAutoLearn.contains {
+            $0.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sLower
+                && $0.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == tLower
+        }
+    }
+
+    public static func suppressAutoLearn(
+        source: String,
+        target: String,
+        in config: inout DictionaryConfig,
+        now: Date = Date()
+    ) {
+        let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSource.isEmpty, !cleanTarget.isEmpty else { return }
+
+        let sLower = cleanSource.lowercased()
+        let tLower = cleanTarget.lowercased()
+
+        config.pendingAutoLearn.removeAll {
+            $0.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sLower
+                && $0.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == tLower
+        }
+        config.suppressedAutoLearn.removeAll {
+            $0.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sLower
+                && $0.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == tLower
+        }
+        config.suppressedAutoLearn.insert(
+            SuppressedAutoLearnEntry(source: cleanSource, target: cleanTarget, createdAt: now),
+            at: 0
+        )
+        if config.suppressedAutoLearn.count > maxSuppressedCount {
+            config.suppressedAutoLearn = Array(config.suppressedAutoLearn.prefix(maxSuppressedCount))
+        }
+    }
+
+    public static func unsuppress(
+        source: String? = nil,
+        target: String,
+        in config: inout DictionaryConfig
+    ) {
+        let tLower = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sLower = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        config.suppressedAutoLearn.removeAll { entry in
+            let matchesTarget = entry.target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == tLower
+            if let sLower = sLower {
+                return matchesTarget && entry.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == sLower
+            }
+            return matchesTarget
+        }
+    }
+
+    public static func clearSuppressedAutoLearn(in config: inout DictionaryConfig) {
+        config.suppressedAutoLearn.removeAll()
+    }
+
+    public static func deleteVocabularyEntry(
+        id: UUID,
+        in config: inout DictionaryConfig,
+        now: Date = Date()
+    ) {
+        guard let idx = config.vocabulary.firstIndex(where: { $0.id == id }) else { return }
+        let removed = config.vocabulary.remove(at: idx)
+        if removed.autoLearned {
+            if removed.aliases.isEmpty {
+                suppressAutoLearn(source: removed.word, target: removed.word, in: &config, now: now)
+            } else {
+                for alias in removed.aliases {
+                    suppressAutoLearn(source: alias, target: removed.word, in: &config, now: now)
+                }
+            }
+        }
+    }
+
+    public static func deleteRule(
+        id: UUID,
+        in config: inout DictionaryConfig,
+        now: Date = Date()
+    ) {
+        guard let idx = config.rules.firstIndex(where: { $0.id == id }) else { return }
+        let removed = config.rules.remove(at: idx)
+        if removed.autoLearned {
+            for variant in removed.sourceVariants {
+                suppressAutoLearn(source: variant, target: removed.target, in: &config, now: now)
+            }
+        }
+    }
+
+    public static func matchingRevertHit(
+        source: String,
+        target: String,
+        appliedHits: [DictionaryHit],
+        config: DictionaryConfig
+    ) -> DictionaryHit? {
+        let lowerSource = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerTarget = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appliedHits.first(where: { hit in
+            let hitRepLower = hit.replacement.lowercased()
+            let matchesRep = (hitRepLower == lowerSource)
+                || lowerSource.split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" })
+                    .contains { String($0) == hitRepLower }
+            guard matchesRep else { return false }
+            if hit.original.lowercased() == lowerTarget { return true }
+            guard let id = hit.entryID else { return false }
+            switch hit.kind {
+            case .phonetic:
+                return config.vocabulary.first(where: { $0.id == id })?.aliases.contains {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowerTarget
+                } ?? false
+            case .replacement:
+                return config.rules.first(where: { $0.id == id })?.sourceVariants.contains {
+                    $0.lowercased() == lowerTarget
+                } ?? false
+            }
+        })
+    }
+
+    public static func hasRevertHit(
+        pairs: [(source: String, target: String)],
+        appliedHits: [DictionaryHit],
+        config: DictionaryConfig
+    ) -> Bool {
+        guard !appliedHits.isEmpty else { return false }
+        return pairs.contains {
+            matchingRevertHit(source: $0.source, target: $0.target, appliedHits: appliedHits, config: config) != nil
+        }
+    }
+
     /// Records observed user corrections into `config` with persistent candidate counting.
-    /// Phonetic / brand / spelling fixes promote directly into `vocabulary` (with the wrong form as alias),
-    /// compounding immediately across exact alias matching, local Pinyin fuzzy matching, and LLM prompts.
-    /// Non-phonetic wording swaps are deferred in `pendingAutoLearn` until repeated `autoLearnRepeatThreshold` times.
+    /// Phonetic / brand / spelling fixes (and AI-approved personal terms) promote directly into `vocabulary`
+    /// (with the wrong form as alias), compounding across exact alias matching, local Pinyin fuzzy matching,
+    /// and LLM prompts. Ambiguous/common-word aliases are also stored in `contextOnlyAliases` so blind local
+    /// replacement never corrupts everyday sentences. Non-phonetic wording swaps are deferred in
+    /// `pendingAutoLearn` until repeated `autoLearnRepeatThreshold` times.
     @discardableResult
     public static func recordObservedCorrections(
         _ pairs: [(source: String, target: String)],
@@ -99,6 +237,8 @@ public enum DictionaryAutoLearner {
         appliedHits: [DictionaryHit] = [],
         sourceBundleID: String? = nil,
         sourceAppName: String? = nil,
+        aiApprovedImmediateKeys: Set<String> = [],
+        contextOnlyAliasKeys: Set<String> = [],
         into config: inout DictionaryConfig,
         now: Date = Date(),
         forceImmediate: Bool = false
@@ -122,33 +262,26 @@ public enum DictionaryAutoLearner {
 
             let lowerSource = source.lowercased()
             let lowerTarget = target.lowercased()
+            let isAIApproved = aiApprovedImmediateKeys.contains(pairKey(source: source, target: target))
 
             // Negative feedback / false-positive self-healing:
             // If the user manually reverted a dictionary rewrite (A -> B back to A, including via an alias
             // of the matched vocabulary entry), NEVER learn the inverse rule B -> A or enqueue it in pending.
-            // Protect learned entries from one-off explanatory reverts: self-heal only after 2 reverts.
-            if let badHit = appliedHits.first(where: { hit in
-                let hitRepLower = hit.replacement.lowercased()
-                let matchesRep = (hitRepLower == lowerSource)
-                    || lowerSource.split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" })
-                        .contains { String($0) == hitRepLower }
-                guard matchesRep else { return false }
-                if hit.original.lowercased() == lowerTarget { return true }
-                guard let id = hit.entryID else { return false }
-                switch hit.kind {
-                case .phonetic:
-                    return config.vocabulary.first(where: { $0.id == id })?.aliases.contains {
-                        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowerTarget
-                    } ?? false
-                case .replacement:
-                    return config.rules.first(where: { $0.id == id })?.sourceVariants.contains {
-                        $0.lowercased() == lowerTarget
-                    } ?? false
-                }
-            }) {
+            // 1st revert immediately shifts the alias to context-only (stops blind replace); 2nd revert disables it.
+            if let badHit = matchingRevertHit(
+                source: source,
+                target: target,
+                appliedHits: appliedHits,
+                config: config
+            ) {
                 if let healed = registerRevertOrSelfHeal(badHit, revertedTarget: target, in: &config) {
                     reverted.append(healed)
                 }
+                continue
+            }
+
+            // Respect user's explicit suppression memory (Undo / Dismiss / Delete auto-learned entry).
+            if !forceImmediate && isSuppressed(source: source, target: target, in: config) {
                 continue
             }
 
@@ -162,8 +295,17 @@ public enum DictionaryAutoLearner {
                 continue
             }
 
+            // In offline mode (not AI-approved), drop common 2-char Chinese homophone pairs completely
+            // so everyday typos like 老是->老师, 就错->纠错, 食品->视频 never even pollute pendingAutoLearn.
+            if !forceImmediate
+                && !isAIApproved
+                && LocalLexicon.isCommonChineseWordPair(source: source, target: target)
+                && PostPasteEditDiff.arePhoneticallyCloseChinese(source, target) {
+                continue
+            }
+
             let isPhoneticOrBrand = PostPasteEditDiff.shouldLearnImmediately(source: source, target: target)
-            let immediate = forceImmediate || required <= 1 || isPhoneticOrBrand
+            let immediate = forceImmediate || required <= 1 || isPhoneticOrBrand || isAIApproved
 
             if !immediate {
                 if let idx = config.pendingAutoLearn.firstIndex(where: {
@@ -211,21 +353,41 @@ public enum DictionaryAutoLearner {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0.count <= 24 && $0 != target }
 
+            func shouldMarkContextOnly(_ alias: String, target: String) -> Bool {
+                let lower = alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return contextOnlyAliasKeys.contains(lower)
+                    || !DictionaryPostProcessor.isSafeForBlindLocalAlias(alias, target: target)
+            }
+
+            func appendContextOnly(_ alias: String, into list: inout [String]) {
+                let clean = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = clean.lowercased()
+                guard !clean.isEmpty,
+                      !list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }) else {
+                    return
+                }
+                list.append(clean)
+            }
+
             // In-place spelling-typo upgrade merge:
             // When fixing a previously learned word itself (e.g. cloude [← cloud] -> Claude),
             // upgrade that entry into Claude [← cloud, cloude] instead of leaving conflicting entries.
-            if immediate && isPhoneticOrBrand,
+            if immediate && (isPhoneticOrBrand || isAIApproved),
                let oldIdx = config.vocabulary.firstIndex(where: {
                    $0.word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowerSource
                }) {
                 let oldEntry = config.vocabulary.remove(at: oldIdx)
                 var mergedAliases: [String] = []
+                var mergedContextOnly = oldEntry.contextOnlyAliases
                 var seenAliases: Set<String> = [lowerTarget]
                 for candidate in oldEntry.aliases + [source] + extraAliases {
                     let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
                     let key = trimmed.lowercased()
                     guard !trimmed.isEmpty, seenAliases.insert(key).inserted else { continue }
                     mergedAliases.append(trimmed)
+                    if shouldMarkContextOnly(trimmed, target: target) {
+                        appendContextOnly(trimmed, into: &mergedContextOnly)
+                    }
                 }
 
                 if let targetIdx = config.vocabulary.firstIndex(where: {
@@ -237,6 +399,9 @@ public enum DictionaryAutoLearner {
                     existingKeys.insert(config.vocabulary[targetIdx].word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
                     for alias in mergedAliases where existingKeys.insert(alias.lowercased()).inserted {
                         config.vocabulary[targetIdx].aliases.append(alias)
+                    }
+                    for ctxAlias in mergedContextOnly {
+                        appendContextOnly(ctxAlias, into: &config.vocabulary[targetIdx].contextOnlyAliases)
                     }
                     var excludeKeys = Set(config.vocabulary[targetIdx].excludeContexts.map { $0.lowercased() })
                     for ctx in oldEntry.excludeContexts where excludeKeys.insert(ctx.lowercased()).inserted {
@@ -256,6 +421,7 @@ public enum DictionaryAutoLearner {
                         VocabularyEntry(
                             word: target,
                             aliases: mergedAliases,
+                            contextOnlyAliases: mergedContextOnly,
                             excludeContexts: oldEntry.excludeContexts,
                             enabled: true,
                             phoneticEnabled: true,
@@ -271,7 +437,7 @@ public enum DictionaryAutoLearner {
                 continue
             }
 
-            // Promote to vocabulary when target already exists there, when it's a phonetic/brand correction,
+            // Promote to vocabulary when target already exists there, when it's a phonetic/brand/AI-approved correction,
             // or when the user explicitly confirmed a concise standalone term (e.g. from History quick-correct).
             if let vocabIdx = config.vocabulary.firstIndex(where: {
                 $0.word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowerTarget
@@ -281,20 +447,36 @@ public enum DictionaryAutoLearner {
                 if existing.insert(lowerSource).inserted {
                     config.vocabulary[vocabIdx].aliases.append(source)
                 }
-                for alias in extraAliases where existing.insert(alias.lowercased()).inserted {
-                    config.vocabulary[vocabIdx].aliases.append(alias)
+                if shouldMarkContextOnly(source, target: target) {
+                    appendContextOnly(source, into: &config.vocabulary[vocabIdx].contextOnlyAliases)
+                }
+                for alias in extraAliases {
+                    if existing.insert(alias.lowercased()).inserted {
+                        config.vocabulary[vocabIdx].aliases.append(alias)
+                    }
+                    if shouldMarkContextOnly(alias, target: target) {
+                        appendContextOnly(alias, into: &config.vocabulary[vocabIdx].contextOnlyAliases)
+                    }
                 }
                 config.vocabulary[vocabIdx].enabled = true
                 learned.append(LearnedCorrectionItem(source: source, target: target, promotedToVocabulary: true))
-            } else if isPhoneticOrBrand || (forceImmediate && target.count <= 20 && !target.contains(where: { $0.isNewline })) {
+            } else if isPhoneticOrBrand || isAIApproved || (forceImmediate && target.count <= 20 && !target.contains(where: { $0.isNewline })) {
                 var aliases: [String] = [source]
+                var contextOnly: [String] = []
+                if shouldMarkContextOnly(source, target: target) {
+                    appendContextOnly(source, into: &contextOnly)
+                }
                 var seenAliases: Set<String> = [lowerTarget, lowerSource]
                 for alias in extraAliases where seenAliases.insert(alias.lowercased()).inserted {
                     aliases.append(alias)
+                    if shouldMarkContextOnly(alias, target: target) {
+                        appendContextOnly(alias, into: &contextOnly)
+                    }
                 }
                 let newEntry = VocabularyEntry(
                     word: target,
                     aliases: aliases,
+                    contextOnlyAliases: contextOnly,
                     excludeContexts: [],
                     enabled: true,
                     phoneticEnabled: true,
@@ -359,6 +541,22 @@ public enum DictionaryAutoLearner {
                 config.vocabulary[idx].revertCount = 0
                 selfHealRevertedHit(hit, revertedTarget: revertedTarget, in: &config)
                 return RevertedHitItem(original: hit.original, replacement: hit.replacement)
+            }
+            // Staged 1st-strike self-healing: immediately demote reverted alias to context-only
+            // so blind local replacement stops right away while preserving the entry for 2nd-strike disable.
+            let revertedTrimmed = revertedTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            let revertedLower = revertedTrimmed.lowercased()
+            let matchingAlias = config.vocabulary[idx].aliases.first {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == revertedLower
+            }
+            if let aliasToDemote = matchingAlias ?? (hit.matchedViaAlias ? hit.original.trimmingCharacters(in: .whitespacesAndNewlines) : nil),
+               !aliasToDemote.isEmpty {
+                let demoteLower = aliasToDemote.lowercased()
+                if !config.vocabulary[idx].contextOnlyAliases.contains(where: {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == demoteLower
+                }) {
+                    config.vocabulary[idx].contextOnlyAliases.append(aliasToDemote)
+                }
             }
             return nil
         case .replacement:
@@ -450,6 +648,7 @@ public enum DictionaryAutoLearner {
             return nil
         }
         let candidate = config.pendingAutoLearn.remove(at: idx)
+        unsuppress(source: candidate.source, target: candidate.target, in: &config)
         return recordObservedCorrections(
             [(candidate.source, candidate.target)],
             into: &config,
@@ -458,8 +657,12 @@ public enum DictionaryAutoLearner {
         )
     }
 
-    public static func dismissPending(id: UUID, in config: inout DictionaryConfig) {
-        config.pendingAutoLearn.removeAll { $0.id == id }
+    public static func dismissPending(id: UUID, in config: inout DictionaryConfig, now: Date = Date()) {
+        guard let idx = config.pendingAutoLearn.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let candidate = config.pendingAutoLearn.remove(at: idx)
+        suppressAutoLearn(source: candidate.source, target: candidate.target, in: &config, now: now)
     }
 
     @discardableResult
@@ -476,6 +679,7 @@ public enum DictionaryAutoLearner {
             for word in words {
                 let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
+                unsuppress(target: trimmed, in: &config)
                 if existing.insert(trimmed.lowercased()).inserted {
                     config.vocabulary.insert(
                         VocabularyEntry(word: trimmed, autoLearned: false, createdAt: now),
@@ -489,6 +693,7 @@ public enum DictionaryAutoLearner {
         case .replacement(let source, let target):
             let lowerSource = source.lowercased()
             let lowerTarget = target.lowercased()
+            unsuppress(source: source, target: target, in: &config)
             config.pendingAutoLearn.removeAll {
                 $0.source.lowercased() == lowerSource && $0.target == target
             }

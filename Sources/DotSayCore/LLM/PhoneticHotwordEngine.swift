@@ -190,6 +190,15 @@ public enum PhoneticHotwordEngine {
                     let original = String(chars[hit.charStart..<hit.charEnd])
                     if original == target { continue }
 
+                    if !entry.contextOnlyAliases.isEmpty {
+                        let origLower = original.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if entry.contextOnlyAliases.contains(where: {
+                            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == origLower
+                        }) {
+                            continue
+                        }
+                    }
+
                     if !entry.excludeContexts.isEmpty && isBlacklisted(
                         chars: chars,
                         matchStart: hit.charStart,
@@ -674,12 +683,16 @@ public enum PhoneticHotwordEngine {
             guard score >= dpFloor - 1e-9 else { continue }
 
             // Local lexicon evidence tiering (only for fuzzy matches; exact 1.0 matches always pass):
-            // tighten for genuine common words to avoid false positives, relax slightly for garbled/unknown spellings.
+            // block 2-char common/stopword Chinese strings from blind fuzzy overwrite,
+            // tighten for other genuine common words, and relax slightly for garbled/unknown spellings.
             if score < 0.9999 {
                 let original = String(inputChars[charStart..<charEnd])
+                if LocalLexicon.isUnsafeForBlindChineseReplace(original) {
+                    continue
+                }
                 let requiredScore: Double
                 if LocalLexicon.isKnownCommonWord(original) {
-                    requiredScore = min(0.96, threshold + 0.06)
+                    requiredScore = min(0.98, threshold + 0.10)
                 } else if !pattern.isShortSingleASCII
                     && (!original.allSatisfy(isHanChar) && original.count >= 4 || original.filter(isHanChar).count >= 3) {
                     requiredScore = dpFloor

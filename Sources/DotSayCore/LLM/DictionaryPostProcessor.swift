@@ -71,18 +71,28 @@ public enum DictionaryPostProcessor {
         if trimmedAlias.lowercased() == trimmedTarget.lowercased() {
             return true
         }
-        return !LocalLexicon.isKnownCommonWord(trimmedAlias)
+        if LocalLexicon.isKnownCommonWord(trimmedAlias) {
+            return false
+        }
+        if LocalLexicon.isUnsafeForBlindChineseReplace(trimmedAlias)
+            && LocalLexicon.isPureHan(trimmedTarget) {
+            return false
+        }
+        return true
     }
 
     /// Unified deterministic local dictionary pipeline:
     /// 1a) Explicit exact, multi-alias & regex word replacements (producing locked spans)
     /// 1b) Deterministic exact replacement for local-safe VocabularyEntry.aliases (respecting excludeContexts,
-    ///     skipping single common-word aliases so they are disambiguated contextually by the LLM)
-    /// 2)  Pure-Swift Pinyin/phoneme & ASCII fuzzy vocabulary matching (on unlocked spans only)
+    ///     skipping context-only aliases and single common-word / unsafe 2-char Chinese aliases so they are
+    ///     disambiguated contextually by the LLM)
+    /// 2)  Pure-Swift Pinyin/phoneme & ASCII fuzzy vocabulary matching (on unlocked spans only, skipping
+    ///     entries already reviewed by the LLM in this turn)
     public static func apply(
         to text: String,
         config: DictionaryConfig,
-        activeAppBundleID: String? = nil
+        activeAppBundleID: String? = nil,
+        llmEvaluatedHintIDs: Set<UUID> = []
     ) -> DictionaryProcessResult {
         guard !text.isEmpty else {
             return DictionaryProcessResult(text: text, hits: [])
@@ -103,11 +113,18 @@ public enum DictionaryPostProcessor {
         var currentText = step1.text
         var lockedRanges = step1.lockedCharRanges
 
-        // Filter out single common-word aliases for BOTH Stage 1b and Stage 2 so
-        // PhoneticHotwordEngine.buildPatternSequences never emits an exact 1.0 pattern for e.g. "spoken".
+        // Filter out context-only aliases and unsafe/common-word aliases for BOTH Stage 1b and Stage 2 so
+        // PhoneticHotwordEngine.buildPatternSequences never emits an exact 1.0 pattern for e.g. "spoken" or "就错".
         let localSafeVocabulary: [VocabularyEntry] = config.vocabulary.map { entry in
             var copy = entry
-            copy.aliases = entry.aliases.filter { isSafeForBlindLocalAlias($0, target: entry.word) }
+            let contextOnlyLower = Set(
+                entry.contextOnlyAliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            )
+            copy.aliases = entry.aliases.filter { alias in
+                let lower = alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !contextOnlyLower.contains(lower) else { return false }
+                return isSafeForBlindLocalAlias(alias, target: entry.word)
+            }
             return copy
         }
 
@@ -123,21 +140,24 @@ public enum DictionaryPostProcessor {
 
         // Stage 2: Phonetic / fuzzy vocabulary matching on remaining unlocked spans
         if config.phoneticMatchingEnabled && !localSafeVocabulary.isEmpty {
-            let step2 = PhoneticHotwordEngine.apply(
-                to: currentText,
-                entries: localSafeVocabulary,
-                threshold: config.phoneticSensitivity.threshold,
-                lockedRanges: lockedRanges
-            )
-            currentText = step2.text
-            for m in step2.matches {
-                hits.append(DictionaryHit(
-                    kind: .phonetic,
-                    original: m.original,
-                    replacement: m.target,
-                    score: m.score,
-                    entryID: m.entryID
-                ))
+            let stage2Entries = localSafeVocabulary.filter { !llmEvaluatedHintIDs.contains($0.id) }
+            if !stage2Entries.isEmpty {
+                let step2 = PhoneticHotwordEngine.apply(
+                    to: currentText,
+                    entries: stage2Entries,
+                    threshold: config.phoneticSensitivity.threshold,
+                    lockedRanges: lockedRanges
+                )
+                currentText = step2.text
+                for m in step2.matches {
+                    hits.append(DictionaryHit(
+                        kind: .phonetic,
+                        original: m.original,
+                        replacement: m.target,
+                        score: m.score,
+                        entryID: m.entryID
+                    ))
+                }
             }
         }
 

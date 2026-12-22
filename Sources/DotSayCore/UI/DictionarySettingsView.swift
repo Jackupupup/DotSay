@@ -17,6 +17,8 @@ private enum UnifiedDictionaryItem: Identifiable {
 @MainActor
 private final class DictionarySettingsViewModel: ObservableObject {
     @Published var searchQuery: String = ""
+    @Published var quickAddText: String = ""
+    @Published var quickAddFeedback: String? = nil
 }
 
 public struct DictionarySettingsView: View {
@@ -25,6 +27,11 @@ public struct DictionarySettingsView: View {
 
     public init(store: ConfigStore) {
         self.store = store
+    }
+
+    private var hasActiveCloudLLM: Bool {
+        store.config.llmPipeline.enabled
+            && store.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
     }
 
     private var totalItemCount: Int {
@@ -37,10 +44,17 @@ public struct DictionarySettingsView: View {
     }
 
     private var summaryLine: String {
-        if totalItemCount == 0 {
-            return "词典仅保存在本机 · 仅在当前句命中时附带候选词辅助 AI 润色，绝不上传整本词典"
+        if hasActiveCloudLLM {
+            if totalItemCount == 0 {
+                return "词典仅保存在本机 · 仅当前句命中候选词或改字审核时借助已开启的 AI 判断，绝不上传整本词典"
+            }
+            return "本机保存 · 已收录 \(totalItemCount) 条 · 累计纠错 \(totalHitCount) 次 · 仅命中候选词或改字审核时借助已开启的 AI 判断"
+        } else {
+            if totalItemCount == 0 {
+                return "词典仅保存在本机 · 纯本地离线判断与匹配，零上传"
+            }
+            return "本机保存 · 已收录 \(totalItemCount) 条 · 累计纠错 \(totalHitCount) 次 · 纯本地离线判断与匹配，零上传"
         }
-        return "本机保存 · 已收录 \(totalItemCount) 条 · 累计纠错 \(totalHitCount) 次 · 仅命中时辅助 AI 润色"
     }
 
     private var unifiedItems: [UnifiedDictionaryItem] {
@@ -70,6 +84,8 @@ public struct DictionarySettingsView: View {
                     pendingCard
                 }
 
+                quickAddBar
+
                 dictionaryListSection
             }
             .padding(18)
@@ -84,7 +100,7 @@ public struct DictionarySettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自动学习")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text("上屏后用键盘改错字会自动记住，越用越准")
+                    Text("上屏后用键盘改专有名词会自动记住，日常错字与改句自动忽略")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -97,16 +113,82 @@ public struct DictionarySettingsView: View {
                     .controlSize(.small)
             }
 
+            if store.config.dictionary.autoLearnEnabled {
+                Divider()
+
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("学会新词时显示提醒")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("关闭后完全静默学习，不弹出底部提示胶囊")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("", isOn: dictBinding(\.autoLearnNotificationsEnabled))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
+
             Divider()
 
             Text(summaryLine)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .cardStyle()
+    }
+
+    // MARK: - Block 2.5: Quick Add Bar
+
+    private var quickAddBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("快速添加专词（逗号分隔）或替换规则（如 错词 -> 正确词）", text: $vm.quickAddText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit {
+                        submitQuickAdd()
+                    }
+
+                Button("添加") {
+                    submitQuickAdd()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(vm.quickAddText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let feedback = vm.quickAddFeedback {
+                Text(feedback)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .cardStyle()
+    }
+
+    private func submitQuickAdd() {
+        let raw = vm.quickAddText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        var addedCount = 0
+        store.update { cfg in
+            addedCount = DictionaryAutoLearner.addManualInput(raw, into: &cfg.dictionary)
+        }
+        if addedCount > 0 {
+            vm.quickAddText = ""
+            vm.quickAddFeedback = "已添加 \(addedCount) 条记录"
+        } else {
+            vm.quickAddFeedback = "未添加（可能已存在或格式无效）"
+        }
     }
 
     // MARK: - Block 2: Pending Candidates (Only when non-empty)
@@ -245,7 +327,7 @@ public struct DictionarySettingsView: View {
             if items.isEmpty {
                 emptyCard(
                     text: totalItemCount == 0
-                        ? "暂无词典记录。正常使用语音输入，遇到错字用键盘改对就会自动收录到这里。"
+                        ? "暂无词典记录。正常使用语音输入，遇到专有名词改对后会自动收录到这里，也可在上方快速添加。"
                         : "没有匹配的词条。"
                 )
             } else {
@@ -260,11 +342,36 @@ public struct DictionarySettingsView: View {
                     }
                 }
             }
+
+            if !store.config.dictionary.suppressedAutoLearn.isEmpty {
+                HStack(spacing: 6) {
+                    Text("已记住 \(store.config.dictionary.suppressedAutoLearn.count) 条不再自动收录的词")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Button("清空") {
+                        store.update { cfg in
+                            DictionaryAutoLearner.clearSuppressedAutoLearn(in: &cfg.dictionary)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
+                .padding(.horizontal, 4)
+            }
         }
     }
 
     private func vocabularyRow(_ entry: VocabularyEntry) -> some View {
-        HStack(spacing: 10) {
+        let contextOnlyLower = Set(entry.contextOnlyAliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let allAliasesContextOnly = !entry.aliases.isEmpty
+            && !contextOnlyLower.isEmpty
+            && entry.aliases.allSatisfy { contextOnlyLower.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+        let someAliasesContextOnly = !allAliasesContextOnly && !contextOnlyLower.isEmpty
+
+        return HStack(spacing: 10) {
             Toggle("", isOn: Binding(
                 get: { entry.enabled },
                 set: { isOn in
@@ -285,11 +392,21 @@ public struct DictionarySettingsView: View {
                         .foregroundStyle(entry.enabled ? .primary : .secondary)
                         .lineLimit(1)
 
+                    if entry.autoLearned {
+                        autoBadge()
+                    }
+
                     if !entry.aliases.isEmpty {
                         Text("← \(entry.aliases.joined(separator: ", "))")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    }
+
+                    if allAliasesContextOnly {
+                        subtleTag("仅语境提示")
+                    } else if someAliasesContextOnly {
+                        subtleTag("部分仅语境提示")
                     }
                 }
 
@@ -321,7 +438,7 @@ public struct DictionarySettingsView: View {
 
             Button {
                 store.update { cfg in
-                    cfg.dictionary.vocabulary.removeAll { $0.id == entry.id }
+                    DictionaryAutoLearner.deleteVocabularyEntry(id: entry.id, in: &cfg.dictionary)
                 }
             } label: {
                 Image(systemName: "trash")
@@ -366,6 +483,9 @@ public struct DictionarySettingsView: View {
                     .foregroundStyle(rule.enabled ? .primary : .secondary)
                     .lineLimit(1)
 
+                if rule.autoLearned {
+                    autoBadge()
+                }
                 if rule.isRegex {
                     subtleTag("正则")
                 }
@@ -388,7 +508,7 @@ public struct DictionarySettingsView: View {
 
             Button {
                 store.update { cfg in
-                    cfg.dictionary.rules.removeAll { $0.id == rule.id }
+                    DictionaryAutoLearner.deleteRule(id: rule.id, in: &cfg.dictionary)
                 }
             } label: {
                 Image(systemName: "trash")
@@ -404,6 +524,23 @@ public struct DictionarySettingsView: View {
     }
 
     // MARK: - Helpers
+
+    private func autoBadge() -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 8.5, weight: .medium))
+            Text("自动")
+                .font(.system(size: 9.5, weight: .medium))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.accentColor.opacity(0.10))
+        )
+        .lineLimit(1)
+    }
 
     private func dictBinding<T>(_ keyPath: WritableKeyPath<DictionaryConfig, T>) -> Binding<T> {
         Binding(

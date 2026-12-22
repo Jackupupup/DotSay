@@ -656,41 +656,49 @@ struct DictionaryUpgradeTests {
         ) == editedWithModifiedPrefix)
     }
 
-    @Test func incrementalTrackerCommitsWord1ImmediatelyWhenUserEditsWord2() {
+    @Test func incrementalTrackerCommitsAllWordsAfterCalmSettleInsteadOfMidSentence() {
         let baseTime = Date(timeIntervalSince1970: 1_766_390_000)
         let tracker = PostPasteIncrementalTracker(pastedText: "我用 Dot C 打开 克劳得")
 
-        // User edits word #1; still actively editing in this sample -> nil
-        let s1 = tracker.processSample(EditSampleInput(
+        // User edits word #1; still actively editing -> nil
+        #expect(tracker.processSample(EditSampleInput(
             editedRegion: "我用 dotsay 打开 克劳得",
             caretOffsetInRegion: 9,
             now: baseTime
-        ))
-        #expect(s1 == nil)
+        )) == nil)
 
-        // 0.2s later, user begins editing word #2 -> word #1 commits immediately!
-        let s2 = tracker.processSample(EditSampleInput(
+        // 0.2s later, user begins editing word #2 -> must NOT prematurely commit word #1 mid-sentence!
+        #expect(tracker.processSample(EditSampleInput(
             editedRegion: "我用 dotsay 打开 Claude",
             caretOffsetInRegion: 19,
             now: baseTime.addingTimeInterval(0.2)
-        ))
-        #expect(s2?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
-        #expect(s2?.supersededPrevious == false)
+        )) == nil)
 
-        // 1.2s after finishing word #2, word #2 commits in the same session!
-        let s3 = tracker.processSample(EditSampleInput(
+        // 1.2s after last activity (below calm settle 2.8s) -> still quiet
+        #expect(tracker.processSample(EditSampleInput(
             editedRegion: "我用 dotsay 打开 Claude",
             caretOffsetInRegion: 19,
             now: baseTime.addingTimeInterval(1.4)
+        )) == nil)
+
+        // 2.8s after last activity -> commits both hunks together in one clean batch
+        let settled = tracker.processSample(EditSampleInput(
+            editedRegion: "我用 dotsay 打开 Claude",
+            caretOffsetInRegion: 19,
+            now: baseTime.addingTimeInterval(3.0)
         ))
-        #expect(s3?.newlyCommittedPairs == [ReplacementPair(source: "克劳得", target: "Claude")])
-        #expect(s3?.allCommittedPairs == [
+        #expect(settled?.supersededPrevious == false)
+        #expect(settled?.newlyCommittedPairs == [
+            ReplacementPair(source: "Dot C", target: "dotsay"),
+            ReplacementPair(source: "克劳得", target: "Claude")
+        ])
+        #expect(settled?.allCommittedPairs == [
             ReplacementPair(source: "Dot C", target: "dotsay"),
             ReplacementPair(source: "克劳得", target: "Claude")
         ])
     }
 
-    @Test func incrementalTrackerCommitsImmediatelyOnCursorLeaveAndPunctuation() {
+    @Test func incrementalTrackerIgnoresCursorLeaveAndPunctuationButFlushesOnCompletion() {
         let baseTime = Date(timeIntervalSince1970: 1_766_390_100)
         let trackerCursor = PostPasteIncrementalTracker(pastedText: "可以，我现在使用 Dot C 这个 APP 好用多了")
 
@@ -700,31 +708,46 @@ struct DictionaryUpgradeTests {
             now: baseTime
         )) == nil)
 
-        // Immediately moving the cursor away commits at 0ms
-        let moved = trackerCursor.processSample(EditSampleInput(
+        // Moving the cursor away at 0ms must NOT prematurely commit
+        #expect(trackerCursor.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dotsay 这个 APP 好用多了",
             caretOffsetInRegion: 2,
             cursorMovedExplicitly: true,
             now: baseTime.addingTimeInterval(0.05)
-        ))
-        #expect(moved?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
+        )) == nil)
 
-        // Typing boundary punctuation right after the edited word also commits immediately
+        // Natural completion event (send / focus switch / next dictation) flushes immediately
+        let flushed = trackerCursor.flushAll(editedRegion: "可以，我现在使用 dotsay 这个 APP 好用多了")
+        #expect(flushed?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
+
+        // Typing boundary punctuation right after the edited word must NOT prematurely commit
         let trackerPunct = PostPasteIncrementalTracker(pastedText: "可以，我现在使用 Dot C")
         #expect(trackerPunct.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dotsay",
             caretOffsetInRegion: 15,
             now: baseTime
         )) == nil)
-        let afterPunct = trackerPunct.processSample(EditSampleInput(
+        #expect(trackerPunct.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dotsay，",
             caretOffsetInRegion: 16,
             now: baseTime.addingTimeInterval(0.1)
+        )) == nil)
+        #expect(trackerPunct.processSample(EditSampleInput(
+            editedRegion: "可以，我现在使用 dotsay，",
+            caretOffsetInRegion: 16,
+            now: baseTime.addingTimeInterval(0.7)
+        )) == nil)
+
+        // Wait full calm settle window -> commits cleanly
+        let afterCalm = trackerPunct.processSample(EditSampleInput(
+            editedRegion: "可以，我现在使用 dotsay，",
+            caretOffsetInRegion: 16,
+            now: baseTime.addingTimeInterval(2.9)
         ))
-        #expect(afterPunct?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
+        #expect(afterCalm?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
     }
 
-    @Test func incrementalTrackerShortIdleSettleAndSupersedeReplacesHalfTypedWord() {
+    @Test func incrementalTrackerCalmIdleSettleAndSupersedeReplacesHalfTypedWord() {
         let baseTime = Date(timeIntervalSince1970: 1_766_390_200)
         let tracker = PostPasteIncrementalTracker(pastedText: "可以，我现在使用 Dot C 这个 APP 好用多了")
 
@@ -734,11 +757,18 @@ struct DictionaryUpgradeTests {
             now: baseTime
         )) == nil)
 
-        // Settles via short idle (~1.3s), well below the old 6s delay
-        let partial = tracker.processSample(EditSampleInput(
+        // 1.3s is below calm settle (2.8s) -> does not commit yet
+        #expect(tracker.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dot 这个 APP 好用多了",
             caretOffsetInRegion: 12,
             now: baseTime.addingTimeInterval(1.3)
+        )) == nil)
+
+        // Settles after calm idle (>= 2.8s)
+        let partial = tracker.processSample(EditSampleInput(
+            editedRegion: "可以，我现在使用 dot 这个 APP 好用多了",
+            caretOffsetInRegion: 12,
+            now: baseTime.addingTimeInterval(2.9)
         ))
         #expect(partial?.newlyCommittedPairs == [ReplacementPair(source: "Dot C", target: "dot")])
         #expect(partial?.supersededPrevious == false)
@@ -753,13 +783,13 @@ struct DictionaryUpgradeTests {
         #expect(tracker.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dotsay 这个 APP 好用多了",
             caretOffsetInRegion: 15,
-            now: baseTime.addingTimeInterval(2.0)
+            now: baseTime.addingTimeInterval(3.5)
         )) == nil)
 
         let superseded = tracker.processSample(EditSampleInput(
             editedRegion: "可以，我现在使用 dotsay 这个 APP 好用多了",
             caretOffsetInRegion: 15,
-            now: baseTime.addingTimeInterval(3.3)
+            now: baseTime.addingTimeInterval(6.4)
         ))
         #expect(superseded?.supersededPrevious == true)
         #expect(superseded?.allCommittedPairs == [ReplacementPair(source: "Dot C", target: "dotsay")])
@@ -791,7 +821,7 @@ struct DictionaryUpgradeTests {
             editedRegion: "我用shan'dian'shuo听写",
             caretOffsetInRegion: 16,
             hasMarkedText: true,
-            now: baseTime.addingTimeInterval(2.0)
+            now: baseTime.addingTimeInterval(3.5)
         )) == nil)
 
         // Even without AXMarkedTextRange, raw pinyin matching source is held
@@ -801,27 +831,33 @@ struct DictionaryUpgradeTests {
             editedRegion: "我用shandianshuo听写",
             caretOffsetInRegion: 14,
             hasMarkedText: false,
-            now: baseTime.addingTimeInterval(2.5)
+            now: baseTime.addingTimeInterval(4.0)
         )) == nil)
         #expect(tracker.processSample(EditSampleInput(
             editedRegion: "我用shandianshuo听写",
             caretOffsetInRegion: 14,
             hasMarkedText: false,
-            now: baseTime.addingTimeInterval(5.0)
+            now: baseTime.addingTimeInterval(7.5)
         )) == nil)
 
-        // User picks Han characters -> atomic CJK jump commits in 0.6s
+        // User picks Han characters -> waits calm settle (2.8s), NOT 0.6s
         #expect(tracker.processSample(EditSampleInput(
             editedRegion: "我用闪电说听写",
             caretOffsetInRegion: 5,
             hasMarkedText: false,
-            now: baseTime.addingTimeInterval(5.1)
+            now: baseTime.addingTimeInterval(7.6)
+        )) == nil)
+        #expect(tracker.processSample(EditSampleInput(
+            editedRegion: "我用闪电说听写",
+            caretOffsetInRegion: 5,
+            hasMarkedText: false,
+            now: baseTime.addingTimeInterval(8.2)
         )) == nil)
         let committed = tracker.processSample(EditSampleInput(
             editedRegion: "我用闪电说听写",
             caretOffsetInRegion: 5,
             hasMarkedText: false,
-            now: baseTime.addingTimeInterval(5.7)
+            now: baseTime.addingTimeInterval(10.5)
         ))
         #expect(committed?.newlyCommittedPairs == [ReplacementPair(source: "扇点硕", target: "闪电说")])
     }
@@ -888,7 +924,7 @@ struct DictionaryUpgradeTests {
         #expect(cfg.vocabulary.count == 1)
         #expect(cfg.vocabulary[0].word == "spokenly")
 
-        // Major rewrite aborts & triggers rollback after a prior mid-session commit
+        // Major rewrite aborts & triggers rollback after a prior calm-settled commit
         let t0 = Date(timeIntervalSince1970: 1_766_391_000)
         let original = "我刚刚又发现一个问题，今天调试 dot c 和其他工具的时候确实好用多了，准备再测试一下。"
         let tracker = PostPasteIncrementalTracker(pastedText: original)
@@ -902,21 +938,346 @@ struct DictionaryUpgradeTests {
         let step2 = tracker.evaluateSample(EditSampleInput(
             editedRegion: "我刚刚又发现一个问题，今天调试 dotsay 和其他工具的时候确实好用多了，准备再测试一下。",
             caretOffsetInRegion: 2,
-            cursorMovedExplicitly: true,
-            now: t0.addingTimeInterval(0.1)
+            now: t0.addingTimeInterval(3.0)
         ))
         if case .commit(let decision) = step2 {
             #expect(decision.newlyCommittedPairs == [ReplacementPair(source: "dot c", target: "dotsay")])
         } else {
-            Issue.record("Expected initial isolated fix to commit before rewrite")
+            Issue.record("Expected initial isolated fix to commit after calm settle before rewrite")
         }
 
         let step3 = tracker.evaluateSample(EditSampleInput(
             editedRegion: "其实我现在换了一个全新的想法，把整句话完全重新写掉，测试大幅重写熔断和回滚机制是否正常。",
             caretOffsetInRegion: 40,
-            now: t0.addingTimeInterval(0.5)
+            now: t0.addingTimeInterval(3.5)
         ))
         #expect(step3 == .abortAndRollback)
         #expect(tracker.flushAll(editedRegion: "其实我现在换了一个全新的想法，把整句话完全重新写掉。") == nil)
+    }
+
+    // MARK: - 5-Layer Commercial-Grade Auto-Learn & Safety Tests
+
+    @Test func dualSideStopwordAndCommonChineseHomophonesAreRejectedOffline() {
+        // Dual-side stopword expansion guard blocks 就错->纠错, 老是->老师, 推倒->推到
+        #expect(PostPasteEditDiff.extractReplacement(
+            original: "我刚刚用这个软件的时候，触发了两次词典就错，但都是误触",
+            edited: "我刚刚用这个软件的时候，触发了两次词典纠错，但都是误触"
+        ) == nil)
+        #expect(PostPasteEditDiff.extractReplacement(
+            original: "但是我不知道老是出卷是中文还是英文",
+            edited: "但是我不知道老师出卷是中文还是英文"
+        ) == nil)
+        #expect(PostPasteEditDiff.extractReplacement(
+            original: "然后推倒这个分支",
+            edited: "然后推到这个分支"
+        ) == nil)
+
+        // Common 2-char Chinese word pairs must NOT learn immediately OR pollute offline pendingAutoLearn
+        let blockedPairs: [(String, String)] = [
+            ("就错", "纠错"), ("老是", "老师"), ("食品", "视频"), ("所有", "索引"),
+            ("公式", "公司"), ("权利", "权力"), ("必须", "必需"), ("推倒", "推到"), ("在座", "在做")
+        ]
+        var cfg = DictionaryConfig()
+        for (src, dst) in blockedPairs {
+            #expect(PostPasteEditDiff.shouldLearnImmediately(source: src, target: dst) == false)
+            let outcome = DictionaryAutoLearner.recordObservedCorrections([(src, dst)], into: &cfg)
+            #expect(outcome.learnedPairs.isEmpty)
+            #expect(outcome.deferredPairs.isEmpty)
+        }
+        #expect(cfg.vocabulary.isEmpty)
+        #expect(cfg.rules.isEmpty)
+        #expect(cfg.pendingAutoLearn.isEmpty)
+    }
+
+    @Test func mixedScriptPhraseFragmentsRejectedAndShortSentenceRewriteDetected() {
+        // Mixed-script phrase fragments rejected while compact brand glitches still pass
+        #expect(PostPasteEditDiff.extractReplacement(original: "然后推倒名", edited: "然后推到 main") == nil)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "倒名", target: "到 main") == false)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "推倒名", target: "推到main") == false)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "到say", target: "DotSay") == true)
+        #expect(PostPasteEditDiff.shouldLearnImmediately(source: "dot说", target: "DotSay") == true)
+
+        // Short-sentence rewrite detection catches intent replacement without breaking proper-noun fixes
+        #expect(PostPasteEditDiff.isMajorSentenceRewrite(
+            original: "包括我打这个字的时候",
+            edited: "包括我打这段话又触发了"
+        ) == true)
+        #expect(PostPasteEditDiff.isMajorSentenceRewrite(
+            original: "我用扇点硕听写",
+            edited: "我用闪电说听写"
+        ) == false)
+    }
+
+    @Test func stage1AndStage2BlockBlindOverwriteOfCommonChineseContextOnlyAndLLMEvaluated() {
+        let teacherID = UUID()
+        let dotsayID = UUID()
+        let fupingID = UUID()
+        let zhangweiID = UUID()
+        let hexianID = UUID()
+        let cfg = DictionaryConfig(
+            phoneticMatchingEnabled: true,
+            phoneticSensitivity: .balanced,
+            vocabulary: [
+                VocabularyEntry(id: teacherID, word: "老师", aliases: ["老是"], autoLearned: true),
+                VocabularyEntry(word: "纠错", aliases: ["就错"], autoLearned: true),
+                VocabularyEntry(word: "Claude", aliases: ["cloud"], contextOnlyAliases: ["cloud"], autoLearned: true),
+                VocabularyEntry(word: "CustomBrand", aliases: ["xbrand"], contextOnlyAliases: ["xbrand"], autoLearned: true),
+                VocabularyEntry(id: fupingID, word: "傅平", aliases: ["富平"], contextOnlyAliases: ["富平"], autoLearned: true),
+                VocabularyEntry(id: zhangweiID, word: "张玮", autoLearned: true),
+                VocabularyEntry(id: hexianID, word: "核显", autoLearned: true),
+                VocabularyEntry(id: dotsayID, word: "闪电说", aliases: ["扇点硕"], autoLearned: true)
+            ]
+        )
+
+        // Unsafe 2-char Chinese words & context-only aliases NEVER blindly replace locally (Stage 1b or Stage 2)
+        #expect(DictionaryPostProcessor.apply(to: "这就错了", config: cfg).text == "这就错了")
+        #expect(DictionaryPostProcessor.apply(to: "我老是忘记", config: cfg).text == "我老是忘记")
+        #expect(DictionaryPostProcessor.apply(to: "他很老实", config: cfg).text == "他很老实")
+        #expect(DictionaryPostProcessor.apply(to: "open cloud server", config: cfg).text == "open cloud server")
+        #expect(DictionaryPostProcessor.apply(to: "keep xbrand intact", config: cfg).text == "keep xbrand intact")
+        // Offline: contextOnlyAliases blocks exact-tone 1.0 homophone matches (e.g. 富平 -> 傅平)
+        #expect(DictionaryPostProcessor.apply(to: "陕西省富平县的柿饼", config: cfg).text == "陕西省富平县的柿饼")
+
+        // When Cloud LLM already reviewed proper-noun hints, Stage 2 stays silent for ALL evaluated entries
+        // (even non-common exact-tone homophones like 傅平/张玮/核显/闪电说)
+        let evaluated: Set<UUID> = [teacherID, dotsayID, fupingID, zhangweiID, hexianID]
+        #expect(DictionaryPostProcessor.apply(
+            to: "陕西省富平县的柿饼",
+            config: cfg,
+            llmEvaluatedHintIDs: evaluated
+        ).text == "陕西省富平县的柿饼")
+        #expect(DictionaryPostProcessor.apply(
+            to: "同事张伟",
+            config: cfg,
+            llmEvaluatedHintIDs: evaluated
+        ).text == "同事张伟")
+        #expect(DictionaryPostProcessor.apply(
+            to: "这首曲子的和弦很好听",
+            config: cfg,
+            llmEvaluatedHintIDs: evaluated
+        ).text == "这首曲子的和弦很好听")
+        #expect(DictionaryPostProcessor.apply(
+            to: "打开散电说测试",
+            config: cfg,
+            llmEvaluatedHintIDs: evaluated
+        ).text == "打开散电说测试")
+
+        // Stage 1b explicit safe unambiguous alias STILL protects against LLM misses
+        #expect(DictionaryPostProcessor.apply(
+            to: "打开扇点硕测试",
+            config: cfg,
+            llmEvaluatedHintIDs: evaluated
+        ).text == "打开闪电说测试")
+
+        // Offline (llmEvaluatedHintIDs empty): Stage 2 fuzzy matching still corrects OOV brand homophones
+        #expect(DictionaryPostProcessor.apply(
+            to: "打开散电说测试",
+            config: cfg
+        ).text == "打开闪电说测试")
+
+        // Common-word entry already evaluated by LLM is skipped in Stage 2
+        let commonCfg = DictionaryConfig(
+            vocabulary: [VocabularyEntry(id: teacherID, word: "视频", autoLearned: true)]
+        )
+        #expect(DictionaryPostProcessor.apply(
+            to: "看看食品",
+            config: commonCfg,
+            llmEvaluatedHintIDs: [teacherID]
+        ).text == "看看食品")
+
+        // Context-only aliases are STILL surfaced on-demand for LLM contextual disambiguation
+        let hints = DictionaryPostProcessor.retrieveLLMCandidateHints(for: "ask cloud and xbrand and 富平", config: cfg)
+        let words = Set(hints.map(\.word))
+        #expect(words.contains("Claude"))
+        #expect(words.contains("CustomBrand"))
+        #expect(words.contains("傅平"))
+    }
+
+    @Test func dictionaryLearnJudgeOfflineParsingAndSafetyClamps() async {
+        let validProfile = LLMProfile(
+            name: "Mock",
+            enabled: true,
+            preset: .openai,
+            baseURL: "https://api.example.com/v1",
+            apiKey: "dummy-key",
+            model: "gpt-4o-mini",
+            thinkingMode: .auto
+        )
+        let candidates = [
+            DictionaryLearnJudgeCandidate(source: "安全游览", target: "antigravity"),
+            DictionaryLearnJudgeCandidate(source: "cloud", target: "Claude"),
+            DictionaryLearnJudgeCandidate(source: "就错", target: "纠错"),
+            DictionaryLearnJudgeCandidate(source: "期末", target: "小组"),
+            DictionaryLearnJudgeCandidate(source: "倒名", target: "到 main"),
+            DictionaryLearnJudgeCandidate(source: "坏词", target: "幻觉词")
+        ]
+
+        // 1. Offline mode makes ZERO runner calls and returns nil
+        var callCount = 0
+        let offlineResult = await DictionaryLearnJudge.evaluate(
+            originalSentence: "打开安全游览",
+            editedSentence: "打开antigravity",
+            rawASRText: "打开安全游览",
+            candidates: candidates,
+            pipeline: LLMPipelineConfig(enabled: false, profiles: [validProfile]),
+            runner: { _, _, _ in
+                callCount += 1
+                return "{}"
+            }
+        )
+        #expect(offlineResult == nil)
+        #expect(callCount == 0)
+
+        // 2. Markdown-fenced JSON parses cleanly, rejects non-personal categories, rejects hallucinations, and clamps common-word safety
+        let fencedJSON = """
+        ```json
+        {
+          "items": [
+            {"index": 0, "category": "personal_term", "worth_learning": true, "safe_for_blind_replace": true, "source": "安全游览", "target": "antigravity"},
+            {"index": 1, "category": "personal_term", "worth_learning": true, "safe_for_blind_replace": true, "source": "cloud", "target": "Claude"},
+            {"index": 2, "category": "common_homophone", "worth_learning": false, "safe_for_blind_replace": false, "source": "就错", "target": "纠错"},
+            {"index": 3, "category": "meaning_rewrite", "worth_learning": false, "safe_for_blind_replace": false, "source": "期末", "target": "小组"},
+            {"index": 4, "category": "phrase_fragment", "worth_learning": false, "safe_for_blind_replace": false, "source": "倒名", "target": "到 main"},
+            {"index": 5, "category": "personal_term", "worth_learning": true, "safe_for_blind_replace": true, "source": "坏词", "target": "幻觉词"}
+          ]
+        }
+        ```
+        """
+        let judgments = await DictionaryLearnJudge.evaluate(
+            originalSentence: "用安全游览和cloud测试",
+            editedSentence: "用antigravity和Claude测试",
+            rawASRText: "用安全游览和cloud测试",
+            candidates: candidates,
+            pipeline: LLMPipelineConfig(enabled: true, profiles: [validProfile]),
+            runner: { _, sysPrompt, _ in
+                callCount += 1
+                // Ensure raw prompt does NOT prepend builtInSpeechKernel
+                #expect(!sysPrompt.contains("语音听写底层纠错内核"))
+                return fencedJSON
+            }
+        )
+        #expect(callCount == 1)
+        #expect(judgments?.count == 6)
+
+        // Index 0: cross-language proper noun approved & blind-safe
+        #expect(judgments?[0].worthLearning == true)
+        #expect(judgments?[0].safeForBlindReplace == true)
+
+        // Index 1: common word "cloud" safety-clamped to context-only even though LLM returned true
+        #expect(judgments?[1].worthLearning == true)
+        #expect(judgments?[1].safeForBlindReplace == false)
+
+        // Indices 2-4: rejected categories
+        #expect(judgments?[2].worthLearning == false)
+        #expect(judgments?[3].worthLearning == false)
+        #expect(judgments?[4].worthLearning == false)
+
+        // Index 5: fabricated target missing from editedSentence -> rejected
+        #expect(judgments?[5].worthLearning == false)
+
+        // Feed AI-approved items into DictionaryAutoLearner: promotes in 1 shot with proper contextOnlyAliases
+        var cfg = DictionaryConfig()
+        let approved = (judgments ?? []).filter { $0.worthLearning && $0.category == .personalTerm }
+        let aiKeys = Set(approved.map { DictionaryAutoLearner.pairKey(source: $0.normalizedSource, target: $0.normalizedTarget) })
+        let ctxKeys = Set(approved.filter { !$0.safeForBlindReplace }.map { $0.normalizedSource.lowercased() })
+        _ = DictionaryAutoLearner.recordObservedCorrections(
+            approved.map { ($0.normalizedSource, $0.normalizedTarget) },
+            aiApprovedImmediateKeys: aiKeys,
+            contextOnlyAliasKeys: ctxKeys,
+            into: &cfg
+        )
+        #expect(DictionaryPostProcessor.apply(to: "打开安全游览", config: cfg).text == "打开antigravity")
+        #expect(DictionaryPostProcessor.apply(to: "open cloud server", config: cfg).text == "open cloud server")
+        #expect(DictionaryPostProcessor.retrieveLLMCandidateHints(for: "ask cloud", config: cfg).map(\.word) == ["Claude"])
+    }
+
+    @Test func suppressionMemoryAndStagedFirstStrikeSelfHealingWorkEndToEnd() {
+        var cfg = DictionaryConfig()
+
+        // 1. Auto-learned entry deleted -> suppressed from future auto-learn
+        _ = DictionaryAutoLearner.recordObservedCorrections([("到say", "DotSay")], into: &cfg)
+        #expect(cfg.vocabulary.count == 1)
+        let entryID = cfg.vocabulary[0].id
+        DictionaryAutoLearner.deleteVocabularyEntry(id: entryID, in: &cfg)
+        #expect(cfg.vocabulary.isEmpty)
+        #expect(DictionaryAutoLearner.isSuppressed(source: "到say", target: "DotSay", in: cfg) == true)
+
+        let relearn = DictionaryAutoLearner.recordObservedCorrections([("到say", "DotSay")], into: &cfg)
+        #expect(relearn.learnedPairs.isEmpty)
+        #expect(cfg.vocabulary.isEmpty)
+
+        // Manual add overrides suppression cleanly
+        #expect(DictionaryAutoLearner.addManualInput("到say -> DotSay", into: &cfg) == 1)
+        #expect(DictionaryAutoLearner.isSuppressed(source: "到say", target: "DotSay", in: cfg) == false)
+        #expect(cfg.vocabulary.count == 1)
+
+        // Dismissing pending candidate also suppresses it
+        _ = DictionaryAutoLearner.recordObservedCorrections([("分支", "main")], into: &cfg)
+        #expect(cfg.pendingAutoLearn.count == 1)
+        DictionaryAutoLearner.dismissPending(id: cfg.pendingAutoLearn[0].id, in: &cfg)
+        #expect(cfg.pendingAutoLearn.isEmpty)
+        #expect(DictionaryAutoLearner.isSuppressed(source: "分支", target: "main", in: cfg) == true)
+        #expect(DictionaryAutoLearner.recordObservedCorrections([("分支", "main")], into: &cfg).deferredPairs.isEmpty)
+
+        // 2. Staged 1st-strike self-healing: 1st revert immediately stops blind local replace via contextOnlyAliases
+        var healCfg = DictionaryConfig(
+            vocabulary: [VocabularyEntry(word: "DotSay", aliases: ["到say"], autoLearned: true)]
+        )
+        let hit1 = DictionaryPostProcessor.apply(to: "打开到say设置", config: healCfg)
+        #expect(hit1.text == "打开DotSay设置")
+        let rev1 = DictionaryAutoLearner.recordObservedCorrections(
+            [("DotSay", "到say")],
+            appliedHits: hit1.hits,
+            into: &healCfg
+        )
+        #expect(rev1.revertedHits.isEmpty)
+        #expect(healCfg.vocabulary[0].enabled == true)
+        #expect(healCfg.vocabulary[0].revertCount == 1)
+        #expect(healCfg.vocabulary[0].contextOnlyAliases.contains("到say"))
+        // Immediately after 1st revert, blind local replacement stops!
+        #expect(DictionaryPostProcessor.apply(to: "打开到say设置", config: healCfg).text == "打开到say设置")
+        // Still available as LLM contextual hint until 2nd revert
+        #expect(DictionaryPostProcessor.retrieveLLMCandidateHints(for: "打开到say设置", config: healCfg).map(\.word) == ["DotSay"])
+
+        // 2nd revert disables the entry completely
+        let rev2 = DictionaryAutoLearner.recordObservedCorrections(
+            [("DotSay", "到say")],
+            appliedHits: hit1.hits,
+            into: &healCfg
+        )
+        #expect(rev2.revertedHits.count == 1)
+        #expect(healCfg.vocabulary[0].enabled == false)
+    }
+
+    @Test func dictionaryConfigNewFieldsDecodeDefaultsAndRoundTrip() throws {
+        // Legacy JSON missing new fields gets safe defaults
+        let legacyDecoded = try JSONDecoder().decode(DictionaryConfig.self, from: Data("{}".utf8))
+        #expect(legacyDecoded.autoLearnNotificationsEnabled == true)
+        #expect(legacyDecoded.suppressedAutoLearn.isEmpty)
+
+        let legacyVocab = try JSONDecoder().decode(
+            VocabularyEntry.self,
+            from: Data(#"{"word":"DotSay","aliases":["到say"]}"#.utf8)
+        )
+        #expect(legacyVocab.contextOnlyAliases.isEmpty)
+
+        // Round-trip populated values
+        let populated = DictionaryConfig(
+            autoLearnEnabled: true,
+            autoLearnNotificationsEnabled: false,
+            vocabulary: [
+                VocabularyEntry(word: "Claude", aliases: ["cloud"], contextOnlyAliases: ["cloud"], autoLearned: true)
+            ],
+            suppressedAutoLearn: [
+                SuppressedAutoLearnEntry(source: "老是", target: "老师")
+            ]
+        )
+        let data = try JSONEncoder().encode(populated)
+        let decoded = try JSONDecoder().decode(DictionaryConfig.self, from: data)
+        #expect(decoded.autoLearnNotificationsEnabled == false)
+        #expect(decoded.vocabulary[0].contextOnlyAliases == ["cloud"])
+        #expect(decoded.suppressedAutoLearn.count == 1)
+        #expect(decoded.suppressedAutoLearn[0].source == "老是")
+        #expect(decoded.suppressedAutoLearn[0].target == "老师")
     }
 }

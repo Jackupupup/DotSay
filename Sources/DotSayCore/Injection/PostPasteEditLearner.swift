@@ -10,13 +10,7 @@ public enum PostPasteEditDiff {
         "哦", "嗯", "呃", "呵", "哈", "哇"
     ]
 
-    private static let chineseStopwords: Set<Character> = [
-        "的", "地", "得", "了", "吗", "呢", "啊", "吧", "呀", "嘛",
-        "这", "那", "个", "一", "不", "在", "是", "有", "和", "与",
-        "把", "被", "给", "到", "从", "就", "都", "也", "还", "很",
-        "要", "会", "能", "想", "去", "来", "看", "做", "找", "叫",
-        "用", "我", "你", "他", "她", "它", "们"
-    ]
+    private static let chineseStopwords = LocalLexicon.highFrequencyChineseStopwords
 
     private static let maxSegments = 600
     private static let maxExtractedPairs = 3
@@ -448,6 +442,8 @@ public enum PostPasteEditDiff {
             let oLow = origIndex - leftOffset
             let oHigh = origIndex + rightOffset
             guard oLow >= 0, oHigh <= origChars.count, oHigh - oLow == editRange.count else { return nil }
+            let origSlice = origChars[oLow..<oHigh]
+            guard origSlice.allSatisfy({ isHanChar($0) && !chineseStopwords.contains($0) }) else { return nil }
 
             // All surrounding characters inside the expanded word must match verbatim.
             for k in 0..<editRange.count {
@@ -629,6 +625,13 @@ public enum PostPasteEditDiff {
             return false
         }
 
+        // Block cross-script phrase fragments like "倒名 -> 到 main" or "推倒名 -> 推到 main"
+        if containsHan(target) && containsASCIIAlnum(target)
+            && target.contains(where: { $0.isWhitespace })
+            && LocalLexicon.containsChineseStopword(target) {
+            return false
+        }
+
         // Block non-phonetic spoken-particle Chinese clause replacements (e.g. "听到的吧" -> "停顿6s").
         if isPureCJK(source) && source.count >= 3
             && source.contains(where: { spokenClauseParticles.contains($0) })
@@ -716,6 +719,28 @@ public enum PostPasteEditDiff {
             if totalChangedOrigChars > Int(Double(origChars.count) * 0.60) { return true }
             if substantiveHunks.count >= 4 { return true }
             if abs(editChars.count - origChars.count) > Int(Double(origChars.count) * 0.60) { return true }
+        } else if origChars.count >= 6 {
+            if totalChangedOrigChars * 2 >= origChars.count {
+                if substantiveHunks.count >= 2 {
+                    return true
+                }
+                if let onlyHunk = substantiveHunks.first {
+                    if let pair = extractPair(
+                        for: onlyHunk,
+                        origSegs: origSegs,
+                        editSegs: editSegs,
+                        origChars: origChars,
+                        editChars: editChars,
+                        editedText: normEdit
+                    ) {
+                        if !isLikelySameWordFix(source: pair.source, target: pair.target) {
+                            return true
+                        }
+                    } else {
+                        return true
+                    }
+                }
+            }
         }
         return false
     }
@@ -766,9 +791,17 @@ public enum PostPasteEditDiff {
         return out
     }
 
+    public static func arePhoneticallyCloseChinese(_ source: String, _ target: String) -> Bool {
+        guard isPureCJK(source), isPureCJK(target), source.count == target.count else { return false }
+        let pyS = toToneStrippedPinyin(source)
+        let pyT = toToneStrippedPinyin(target)
+        guard !pyS.isEmpty, !pyT.isEmpty else { return false }
+        return normalizedSimilarity(pyS, pyT) >= 0.65
+    }
+
     /// Returns true when the correction looks like a genuine homophone/phonetic/spelling fix
     /// worth remembering immediately; unrelated wording edits (e.g. 分支→main, 键盘→胶囊, bot→bug)
-    /// are deferred until repeated confirmation.
+    /// and common 2-char Chinese word pairs (e.g. 老是→老师, 就错→纠错) are gated or deferred.
     public static func shouldLearnImmediately(source: String, target: String) -> Bool {
         let srcHasASCII = containsASCIIAlnum(source)
         let dstHasASCII = containsASCIIAlnum(target)
@@ -776,7 +809,12 @@ public enum PostPasteEditDiff {
         let dstHasCJK = target.contains(where: isHanChar)
 
         // Mixed CJK+ASCII fast-speech glitch (e.g. 到say -> DotSay, 道say -> DotSay, dot说 -> DotSay)
+        // Reject pure-CJK -> spaced/stopword CJK+ASCII phrase fragments (e.g. 倒名 -> 到 main, 推倒名 -> 推到main).
         if (srcHasASCII && srcHasCJK) || (dstHasASCII && dstHasCJK) {
+            if dstHasASCII && dstHasCJK
+                && (target.contains(where: { $0.isWhitespace }) || LocalLexicon.containsChineseStopword(target)) {
+                return false
+            }
             let keyS = foldPhonetic(mixedPhoneticKey(source))
             let keyT = foldPhonetic(mixedPhoneticKey(target))
             guard keyS.count >= 3, keyT.count >= 3 else { return false }
@@ -825,6 +863,7 @@ public enum PostPasteEditDiff {
 
         if isPureCJK(source) && isPureCJK(target) {
             guard source.count == target.count else { return false }
+            guard !LocalLexicon.isCommonChineseWordPair(source: source, target: target) else { return false }
             let pyS = toToneStrippedPinyin(source)
             let pyT = toToneStrippedPinyin(target)
             if !pyS.isEmpty && !pyT.isEmpty && normalizedSimilarity(pyS, pyT) >= 0.78 {
@@ -1326,18 +1365,11 @@ public enum IncrementalSampleOutcome: Equatable, Sendable {
     case abortAndRollback
 }
 
-/// Tracks individual edited hunks inside a pasted utterance so each word commits immediately when the user
-/// moves to another word, moves the cursor/selection away, types boundary punctuation, or pauses briefly,
-/// while supporting in-session supersession if a half-typed word is later finished and abort/rollback on major rewrites.
+/// Tracks individual edited hunks inside a pasted utterance quietly and commits them as a single
+/// clean batch only at natural completion points (send, focus/app switch, next dictation) or after
+/// a calm idle settle window, while supporting in-session supersession and abort/rollback on major rewrites.
 public final class PostPasteIncrementalTracker {
-    public static let atomicIdleSettleDuration: TimeInterval = 0.6
-    public static let phoneticIdleSettleDuration: TimeInterval = 1.2
-    public static let generalIdleSettleDuration: TimeInterval = 1.8
-    public static let cursorLeaveAntiGlitchDelay: TimeInterval = 0.15
-
-    private static let boundaryPunctuation: Set<Character> = [
-        "，", "。", "？", "！", "、", "；", "：", ",", ".", "?", "!", ";", ":"
-    ]
+    public static let calmIdleSettleDuration: TimeInterval = 2.8
 
     private struct TrackedHunk {
         var origRange: Range<Int>
@@ -1345,13 +1377,13 @@ public final class PostPasteIncrementalTracker {
         var source: String
         var target: String
         var lastChangedAt: Date
-        var appearedAtomically: Bool
         var committedTarget: String?
     }
 
     private let pastedText: String
     private var previousTrimmedRegion: String
     private var trackedHunks: [TrackedHunk] = []
+    private var lastActivityAt: Date?
     private var abortedAsRewrite = false
     private var hasEverCommitted = false
 
@@ -1372,9 +1404,7 @@ public final class PostPasteIncrementalTracker {
         guard !abortedAsRewrite else { return .noChange }
 
         let normEdit = PostPasteEditDiff.normalizeAccessibilityText(input.editedRegion)
-        let leadingTrimChars = normEdit.prefix(while: { $0.isWhitespace || $0.isNewline }).count
         let currTrimmed = normEdit.trimmingCharacters(in: .whitespacesAndNewlines)
-        let adjCaret = input.caretOffsetInRegion.map { $0 - leadingTrimChars }
 
         if PostPasteEditDiff.isMajorSentenceRewrite(
             original: pastedText,
@@ -1387,110 +1417,52 @@ public final class PostPasteIncrementalTracker {
             return hasEverCommitted ? .abortAndRollback : .noChange
         }
 
-        let prevChars = Array(previousTrimmedRegion)
-        let currChars = Array(currTrimmed)
         let textChangedInSample = (previousTrimmedRegion != currTrimmed)
-        var firstDiffIdx: Int?
-        var insertedCharAtDiff: Character?
-        if textChangedInSample {
-            let minCount = min(prevChars.count, currChars.count)
-            var prefixLen = 0
-            while prefixLen < minCount && prevChars[prefixLen] == currChars[prefixLen] {
-                prefixLen += 1
-            }
-            firstDiffIdx = prefixLen
-            if prefixLen < currChars.count {
-                insertedCharAtDiff = currChars[prefixLen]
-            }
-        }
         previousTrimmedRegion = currTrimmed
 
         let detailed = PostPasteEditDiff.extractDetailedReplacements(original: pastedText, edited: currTrimmed)
         let changedIndices = reconcile(detailed: detailed, now: input.now)
 
+        if textChangedInSample || input.cursorMovedExplicitly || input.hasMarkedText || !changedIndices.isEmpty {
+            lastActivityAt = input.now
+        }
+
+        guard !textChangedInSample,
+              !input.hasMarkedText,
+              !trackedHunks.isEmpty else {
+            return .noChange
+        }
+
+        let uncommittedIndices = trackedHunks.indices.filter { trackedHunks[$0].committedTarget != trackedHunks[$0].target }
+        guard !uncommittedIndices.isEmpty else {
+            return .noChange
+        }
+
+        // Wait if any uncommitted hunk still looks like raw IME pinyin.
+        if uncommittedIndices.contains(where: { idx in
+            let hunk = trackedHunks[idx]
+            return PostPasteEditDiff.isLikelyIMEComposingCandidate(source: hunk.source, target: hunk.target)
+        }) {
+            return .noChange
+        }
+
+        guard let lastAct = lastActivityAt,
+              input.now.timeIntervalSince(lastAct) >= Self.calmIdleSettleDuration - 1e-6 else {
+            return .noChange
+        }
+
         var newlyCommitted: [ReplacementPair] = []
         var anySuperseded = false
 
-        for idx in trackedHunks.indices {
-            let hunk = trackedHunks[idx]
-            guard hunk.committedTarget != hunk.target else { continue }
-            // Never commit a hunk that was actively edited in this exact sample.
-            if changedIndices.contains(idx) { continue }
-
-            let caretNearThisHunk: Bool
-            if let c = adjCaret {
-                let selEnd = c + max(0, input.selectionLength)
-                let selectionOverlaps = (c < hunk.editRange.upperBound && selEnd > hunk.editRange.lowerBound)
-                caretNearThisHunk = selectionOverlaps || (c >= hunk.editRange.lowerBound - 1 && c <= hunk.editRange.upperBound + 1)
-            } else {
-                caretNearThisHunk = true
+        for idx in uncommittedIndices {
+            if trackedHunks[idx].committedTarget != nil {
+                anySuperseded = true
             }
-
-            // IME guard: hold while marked text overlaps this hunk or target still looks like raw pinyin.
-            if input.hasMarkedText && caretNearThisHunk {
-                continue
-            }
-            if PostPasteEditDiff.isLikelyIMEComposingCandidate(source: hunk.source, target: hunk.target) {
-                continue
-            }
-
-            var ready = false
-
-            // Trigger A: user edited another hunk or another non-adjacent span in the sentence (0ms).
-            if !changedIndices.isEmpty {
-                ready = true
-            } else if textChangedInSample, let diffIdx = firstDiffIdx,
-                      diffIdx < hunk.editRange.lowerBound - 1 || diffIdx >= hunk.editRange.upperBound + 1 {
-                ready = true
-            }
-
-            // Trigger B: punctuation or script boundary typed immediately after this hunk (0ms).
-            if !ready, textChangedInSample, let diffIdx = firstDiffIdx,
-               diffIdx == hunk.editRange.upperBound, let inserted = insertedCharAtDiff {
-                if Self.boundaryPunctuation.contains(inserted) {
-                    ready = true
-                } else if PostPasteEditDiff.isHanChar(inserted) {
-                    ready = true
-                }
-            }
-
-            // Trigger C: cursor/mouse moved outside this hunk.
-            if !ready, let c = adjCaret {
-                let selEnd = c + max(0, input.selectionLength)
-                let selectionOverlaps = (c < hunk.editRange.upperBound && selEnd > hunk.editRange.lowerBound)
-                if !selectionOverlaps {
-                    if input.cursorMovedExplicitly && (c < hunk.editRange.lowerBound || c > hunk.editRange.upperBound) {
-                        ready = true
-                    } else if (c < hunk.editRange.lowerBound - 1 || c > hunk.editRange.upperBound + 1)
-                        && input.now.timeIntervalSince(hunk.lastChangedAt) >= Self.cursorLeaveAntiGlitchDelay {
-                        ready = true
-                    }
-                }
-            }
-
-            // Trigger D: short adaptive idle settle (0.6s atomic / 1.2s phonetic / 1.8s general).
-            if !ready {
-                let isImmediate = PostPasteEditDiff.shouldLearnImmediately(source: hunk.source, target: hunk.target)
-                let threshold: TimeInterval
-                if hunk.appearedAtomically && isImmediate {
-                    threshold = Self.atomicIdleSettleDuration
-                } else if isImmediate {
-                    threshold = Self.phoneticIdleSettleDuration
-                } else {
-                    threshold = Self.generalIdleSettleDuration
-                }
-                if input.now.timeIntervalSince(hunk.lastChangedAt) >= threshold {
-                    ready = true
-                }
-            }
-
-            if ready {
-                if hunk.committedTarget != nil {
-                    anySuperseded = true
-                }
-                trackedHunks[idx].committedTarget = hunk.target
-                newlyCommitted.append(ReplacementPair(source: hunk.source, target: hunk.target))
-            }
+            trackedHunks[idx].committedTarget = trackedHunks[idx].target
+            newlyCommitted.append(ReplacementPair(
+                source: trackedHunks[idx].source,
+                target: trackedHunks[idx].target
+            ))
         }
 
         guard !newlyCommitted.isEmpty else { return .noChange }
@@ -1568,16 +1540,11 @@ public final class PostPasteIncrementalTracker {
                 usedOldIndices.insert(oldIdx)
                 var existing = trackedHunks[oldIdx]
                 if existing.target != item.target || existing.source != item.source {
-                    let grewAtomically = (item.target.count - existing.target.count >= 3)
-                        || (PostPasteEditDiff.isPureCJK(item.target)
-                            && !PostPasteEditDiff.isPureCJK(existing.target)
-                            && item.target.count >= 2)
                     existing.source = item.source
                     existing.target = item.target
                     existing.origRange = item.origRange
                     existing.editRange = item.editRange
                     existing.lastChangedAt = now
-                    existing.appearedAtomically = grewAtomically
                     changedIndices.insert(nextHunks.count)
                 } else {
                     existing.origRange = item.origRange
@@ -1585,8 +1552,6 @@ public final class PostPasteIncrementalTracker {
                 }
                 nextHunks.append(existing)
             } else {
-                let atomic = (item.target.count >= 2 && PostPasteEditDiff.isPureCJK(item.target))
-                    || item.target.count >= 3
                 changedIndices.insert(nextHunks.count)
                 nextHunks.append(TrackedHunk(
                     origRange: item.origRange,
@@ -1594,7 +1559,6 @@ public final class PostPasteIncrementalTracker {
                     source: item.source,
                     target: item.target,
                     lastChangedAt: now,
-                    appearedAtomically: atomic,
                     committedTarget: nil
                 ))
             }
@@ -1614,6 +1578,9 @@ public struct PostPasteEditObservationResult: Sendable {
     public let appliedHits: [DictionaryHit]
     public let appBundleID: String?
     public let appName: String?
+    public let originalSentence: String
+    public let editedSentence: String
+    public let rawASRText: String
 
     public init(
         sessionID: UUID = UUID(),
@@ -1623,7 +1590,10 @@ public struct PostPasteEditObservationResult: Sendable {
         rawASRAliases: [String: [String]] = [:],
         appliedHits: [DictionaryHit] = [],
         appBundleID: String? = nil,
-        appName: String? = nil
+        appName: String? = nil,
+        originalSentence: String = "",
+        editedSentence: String = "",
+        rawASRText: String = ""
     ) {
         self.sessionID = sessionID
         self.pairs = pairs
@@ -1633,6 +1603,9 @@ public struct PostPasteEditObservationResult: Sendable {
         self.appliedHits = appliedHits
         self.appBundleID = appBundleID
         self.appName = appName
+        self.originalSentence = originalSentence
+        self.editedSentence = editedSentence
+        self.rawASRText = rawASRText
     }
 }
 
@@ -2211,7 +2184,10 @@ public final class PostPasteEditLearner {
             rawASRAliases: rawAliases,
             appliedHits: appliedHits,
             appBundleID: targetBundleID,
-            appName: targetAppName
+            appName: targetAppName,
+            originalSentence: pastedText,
+            editedSentence: editedRegion,
+            rawASRText: rawASRText
         ))
     }
 }

@@ -612,7 +612,8 @@ public final class LLMCorrector {
         systemPrompt: String,
         config: LLMConfig,
         strategy: LLMThinkingStrategy,
-        omitTemperature: Bool = false
+        omitTemperature: Bool = false,
+        maxTokens: Int? = nil
     ) -> [String: Any] {
         var payload: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -621,6 +622,10 @@ public final class LLMCorrector {
                 ["role": "user", "content": text]
             ]
         ]
+
+        if let maxTokens = maxTokens {
+            payload["max_tokens"] = maxTokens
+        }
 
         let shouldOmitTemperature = omitTemperature
             || (strategy == .reasoningEffortLow && isStrictReasoningTempModel(config.model))
@@ -649,7 +654,8 @@ public final class LLMCorrector {
         systemPrompt: String,
         config: LLMConfig,
         strategy: LLMThinkingStrategy,
-        omitTemperature: Bool = false
+        omitTemperature: Bool = false,
+        maxTokens: Int = 1024
     ) -> [String: Any] {
         let lowerModel = config.model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let shouldOmitTemp = omitTemperature
@@ -664,7 +670,7 @@ public final class LLMCorrector {
 
         var payload: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "max_tokens": 1024,
+            "max_tokens": maxTokens,
             "system": systemPrompt,
             "messages": [
                 ["role": "user", "content": text]
@@ -818,6 +824,54 @@ public final class LLMCorrector {
         try await correctDetailed(text: text, config: config, context: context).text
     }
 
+    /// Sends `systemPrompt` verbatim (without prepending `builtInSpeechKernel`) for structured
+    /// background tasks such as `DictionaryLearnJudge` classification.
+    public func completeRawPrompt(
+        userMessage: String,
+        systemPrompt: String,
+        profile: LLMProfile,
+        maxTokens: Int = 240,
+        timeoutOverride: Double? = nil
+    ) async throws -> String {
+        let cfg = LLMConfig(
+            enabled: profile.enabled,
+            preset: profile.preset,
+            baseURL: profile.baseURL,
+            apiKey: profile.apiKey,
+            model: profile.model,
+            thinkingMode: profile.thinkingMode,
+            timeoutSeconds: timeoutOverride ?? profile.timeoutSeconds,
+            systemPrompt: systemPrompt
+        )
+        guard cfg.hasValidCredentials else {
+            throw LLMError.missingCredentials
+        }
+
+        let strategy = cfg.thinkingMode.resolvedStrategy(
+            preset: cfg.preset,
+            model: cfg.model,
+            baseURL: cfg.baseURL
+        )
+
+        if Self.isAnthropicRequest(preset: cfg.preset, baseURL: cfg.baseURL) {
+            return try await correctAnthropic(
+                text: userMessage,
+                systemPrompt: systemPrompt,
+                config: cfg,
+                strategy: strategy,
+                maxTokens: maxTokens
+            ).text
+        }
+
+        return try await correctOpenAICompatible(
+            text: userMessage,
+            systemPrompt: systemPrompt,
+            config: cfg,
+            strategy: strategy,
+            maxTokens: maxTokens
+        ).text
+    }
+
     public func correctDetailed(
         text: String,
         config: LLMConfig,
@@ -840,10 +894,27 @@ public final class LLMCorrector {
                 text: userMessage,
                 systemPrompt: effectivePrompt,
                 config: config,
-                strategy: strategy
+                strategy: strategy,
+                maxTokens: 1024
             )
         }
 
+        return try await correctOpenAICompatible(
+            text: userMessage,
+            systemPrompt: effectivePrompt,
+            config: config,
+            strategy: strategy,
+            maxTokens: nil
+        )
+    }
+
+    private func correctOpenAICompatible(
+        text userMessage: String,
+        systemPrompt effectivePrompt: String,
+        config: LLMConfig,
+        strategy: LLMThinkingStrategy,
+        maxTokens: Int?
+    ) async throws -> LLMResponseDiagnostics {
         guard let url = Self.completionsURL(from: config.baseURL) else {
             throw LLMError.invalidBaseURL(config.baseURL)
         }
@@ -864,7 +935,8 @@ public final class LLMCorrector {
             systemPrompt: effectivePrompt,
             config: config,
             strategy: strategy,
-            omitTemperature: false
+            omitTemperature: false,
+            maxTokens: maxTokens
         )
         let initialResult = try await executeHTTP(makeRequest(with: initialPayload))
         if (200...299).contains(initialResult.response.statusCode) {
@@ -896,7 +968,8 @@ public final class LLMCorrector {
                 systemPrompt: effectivePrompt,
                 config: config,
                 strategy: fallbackStrategy,
-                omitTemperature: allowTempFallback
+                omitTemperature: allowTempFallback,
+                maxTokens: maxTokens
             )
             let retryResult = try await executeHTTP(makeRequest(with: retryPayload))
             guard (200...299).contains(retryResult.response.statusCode) else {
@@ -919,7 +992,8 @@ public final class LLMCorrector {
         text: String,
         systemPrompt: String,
         config: LLMConfig,
-        strategy: LLMThinkingStrategy
+        strategy: LLMThinkingStrategy,
+        maxTokens: Int = 1024
     ) async throws -> LLMResponseDiagnostics {
         guard let url = Self.anthropicMessagesURL(from: config.baseURL) else {
             throw LLMError.invalidBaseURL(config.baseURL)
@@ -942,7 +1016,8 @@ public final class LLMCorrector {
             systemPrompt: systemPrompt,
             config: config,
             strategy: strategy,
-            omitTemperature: false
+            omitTemperature: false,
+            maxTokens: maxTokens
         )
         let initialResult = try await executeHTTP(makeRequest(with: initialPayload))
         if (200...299).contains(initialResult.response.statusCode) {
@@ -974,7 +1049,8 @@ public final class LLMCorrector {
                 systemPrompt: systemPrompt,
                 config: config,
                 strategy: fallbackStrategy,
-                omitTemperature: allowTempFallback
+                omitTemperature: allowTempFallback,
+                maxTokens: maxTokens
             )
             let retryResult = try await executeHTTP(makeRequest(with: retryPayload))
             guard (200...299).contains(retryResult.response.statusCode) else {

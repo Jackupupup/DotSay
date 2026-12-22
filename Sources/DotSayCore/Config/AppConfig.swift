@@ -453,10 +453,42 @@ public struct PendingAutoLearnCandidate: Codable, Equatable, Identifiable, Senda
     }
 }
 
+public struct SuppressedAutoLearnEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var source: String
+    public var target: String
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        source: String,
+        target: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.source = source
+        self.target = target
+        self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, target, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.source = try c.decode(String.self, forKey: .source)
+        self.target = try c.decode(String.self, forKey: .target)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
+
 public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var word: String
     public var aliases: [String]
+    public var contextOnlyAliases: [String]
     public var excludeContexts: [String]
     public var enabled: Bool
     public var phoneticEnabled: Bool
@@ -470,6 +502,7 @@ public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
         id: UUID = UUID(),
         word: String,
         aliases: [String] = [],
+        contextOnlyAliases: [String] = [],
         excludeContexts: [String] = [],
         enabled: Bool = true,
         phoneticEnabled: Bool = true,
@@ -482,6 +515,7 @@ public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.word = word
         self.aliases = aliases
+        self.contextOnlyAliases = contextOnlyAliases
         self.excludeContexts = excludeContexts
         self.enabled = enabled
         self.phoneticEnabled = phoneticEnabled
@@ -493,7 +527,7 @@ public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, word, aliases, excludeContexts, enabled, phoneticEnabled, autoLearned, createdAt
+        case id, word, aliases, contextOnlyAliases, excludeContexts, enabled, phoneticEnabled, autoLearned, createdAt
         case hitCount, lastUsedAt, revertCount
     }
 
@@ -502,6 +536,7 @@ public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.word = try c.decode(String.self, forKey: .word)
         self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        self.contextOnlyAliases = try c.decodeIfPresent([String].self, forKey: .contextOnlyAliases) ?? []
         self.excludeContexts = try c.decodeIfPresent([String].self, forKey: .excludeContexts) ?? []
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.phoneticEnabled = try c.decodeIfPresent(Bool.self, forKey: .phoneticEnabled) ?? true
@@ -610,40 +645,47 @@ public enum DictionaryTextHelpers {
 
 public struct DictionaryConfig: Codable, Equatable, Sendable {
     public var autoLearnEnabled: Bool
+    public var autoLearnNotificationsEnabled: Bool
     public var autoLearnRepeatThreshold: Int
     public var phoneticMatchingEnabled: Bool
     public var phoneticSensitivity: PhoneticSensitivity
     public var vocabulary: [VocabularyEntry]
     public var rules: [WordReplacementRule]
     public var pendingAutoLearn: [PendingAutoLearnCandidate]
+    public var suppressedAutoLearn: [SuppressedAutoLearnEntry]
 
     public init(
         autoLearnEnabled: Bool = true,
+        autoLearnNotificationsEnabled: Bool = true,
         autoLearnRepeatThreshold: Int = 2,
         phoneticMatchingEnabled: Bool = true,
         phoneticSensitivity: PhoneticSensitivity = .balanced,
         vocabulary: [VocabularyEntry] = [],
         rules: [WordReplacementRule] = [],
-        pendingAutoLearn: [PendingAutoLearnCandidate] = []
+        pendingAutoLearn: [PendingAutoLearnCandidate] = [],
+        suppressedAutoLearn: [SuppressedAutoLearnEntry] = []
     ) {
         self.autoLearnEnabled = autoLearnEnabled
+        self.autoLearnNotificationsEnabled = autoLearnNotificationsEnabled
         self.autoLearnRepeatThreshold = min(5, max(1, autoLearnRepeatThreshold))
         self.phoneticMatchingEnabled = phoneticMatchingEnabled
         self.phoneticSensitivity = phoneticSensitivity
         self.vocabulary = vocabulary
         self.rules = rules
         self.pendingAutoLearn = pendingAutoLearn
+        self.suppressedAutoLearn = suppressedAutoLearn
     }
 
     private enum CodingKeys: String, CodingKey {
-        case autoLearnEnabled, autoLearnRepeatThreshold
+        case autoLearnEnabled, autoLearnNotificationsEnabled, autoLearnRepeatThreshold
         case phoneticMatchingEnabled, phoneticSensitivity
-        case vocabulary, rules, pendingAutoLearn
+        case vocabulary, rules, pendingAutoLearn, suppressedAutoLearn
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.autoLearnEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLearnEnabled) ?? true
+        self.autoLearnNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLearnNotificationsEnabled) ?? true
         let decodedRepeat = try c.decodeIfPresent(Int.self, forKey: .autoLearnRepeatThreshold) ?? 2
         self.autoLearnRepeatThreshold = min(5, max(1, decodedRepeat))
         self.phoneticMatchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .phoneticMatchingEnabled) ?? true
@@ -651,6 +693,7 @@ public struct DictionaryConfig: Codable, Equatable, Sendable {
         self.vocabulary = try c.decodeIfPresent([VocabularyEntry].self, forKey: .vocabulary) ?? []
         self.rules = try c.decodeIfPresent([WordReplacementRule].self, forKey: .rules) ?? []
         self.pendingAutoLearn = try c.decodeIfPresent([PendingAutoLearnCandidate].self, forKey: .pendingAutoLearn) ?? []
+        self.suppressedAutoLearn = try c.decodeIfPresent([SuppressedAutoLearnEntry].self, forKey: .suppressedAutoLearn) ?? []
     }
 }
 
