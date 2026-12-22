@@ -50,6 +50,9 @@ public final class DictationCoordinator: ObservableObject {
     private var tailStopTask: Task<Void, Never>?
     private var activePipelineTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
+    private var activeLearnSessionID: UUID?
+    private var activeLearnBaseDictionary: DictionaryConfig?
+    private var activeLearnPostDictionary: DictionaryConfig?
     private var cancellables = Set<AnyCancellable>()
 
     private static let tunedHoldThresholdSeconds: TimeInterval = 0.35
@@ -186,6 +189,12 @@ public final class DictationCoordinator: ObservableObject {
         inputMonitor.onReturnKeyDown = { [weak self] in
             self?.editLearner.handleReturnKeyPressed()
         }
+        inputMonitor.onTypingActivity = { [weak self] in
+            self?.editLearner.handleTypingActivity()
+        }
+        inputMonitor.onCursorNavigation = { [weak self] in
+            self?.editLearner.handleCursorNavigationActivity()
+        }
         inputMonitor.onTapStatusChanged = { [weak self] _ in
             DispatchQueue.main.async {
                 self?.refreshIdleState()
@@ -286,7 +295,6 @@ public final class DictationCoordinator: ObservableObject {
             AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
         }
         let willUseLLM = configStore.config.llmPipeline.enabled
-            && configStore.config.llmPipeline.hasEffectivePrompt
             && configStore.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
         pendingContext = ActiveContextReader.capture(
             includeAppName: behavior.includeAppContext,
@@ -588,17 +596,23 @@ public final class DictationCoordinator: ObservableObject {
             var usedLLMProviderName: String?
             var llmElapsed: Double?
             var warningMessage: String?
+            var semanticHits: [DictionaryHit] = []
 
-            if cfg.llmPipeline.enabled && cfg.llmPipeline.hasEffectivePrompt {
+            if cfg.llmPipeline.enabled {
                 let hasLLM = cfg.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
                 if hasLLM {
                     self.statusText = "AI 润色中"
                     self.hudController.showProcessing(stage: "AI 润色中")
+                    let llmHints = DictionaryPostProcessor.retrieveLLMCandidateHints(
+                        for: asrResult.text,
+                        config: cfg.dictionary
+                    )
                     let llmStart = Date()
                     let llmResult = await LLMCorrector.correctWithFailover(
                         text: asrResult.text,
                         pipeline: cfg.llmPipeline,
                         context: capturedContext,
+                        dictionaryHints: llmHints,
                         onSwitchingProvider: { [weak self] backupName in
                             Task { @MainActor [weak self] in
                                 self?.statusText = "切换 \(backupName)…"
@@ -615,16 +629,30 @@ public final class DictationCoordinator: ObservableObject {
                         if llmResult.didFallback {
                             usedFallback = true
                         }
+                        semanticHits = DictionaryPostProcessor.detectSemanticHits(
+                            rawText: asrResult.text,
+                            correctedText: finalText,
+                            hints: llmHints
+                        )
                     }
                 }
             }
 
             guard !requireProcessingState || self.stateMachine.state == .processing else { return }
 
-            finalText = WordReplacementEngine.apply(
+            let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            let dictResult = DictionaryPostProcessor.apply(
                 to: finalText.trimmingCharacters(in: .whitespacesAndNewlines),
-                rules: cfg.dictionary.rules
+                config: cfg.dictionary,
+                activeAppBundleID: activeBundleID
             )
+            finalText = dictResult.text
+            let allAppliedHits = semanticHits + dictResult.hits
+            if !allAppliedHits.isEmpty {
+                configStore.update { nextCfg in
+                    _ = DictionaryAutoLearner.recordHits(allAppliedHits, into: &nextCfg.dictionary)
+                }
+            }
 
             self.hasRetryableFailedAudio = false
 
@@ -650,9 +678,16 @@ public final class DictationCoordinator: ObservableObject {
                         restoreDelayMs: cfg.behavior.pasteRestoreDelayMs
                     )
                     if cfg.dictionary.autoLearnEnabled && !textToPaste.isEmpty {
-                        self.editLearner.beginObservation(pastedText: textToPaste) { [weak self] source, target in
+                        self.editLearner.beginObservation(
+                            pastedText: textToPaste,
+                            rawASRText: asrResult.text,
+                            appliedHits: allAppliedHits,
+                            onRollbackSession: { [weak self] sid in
+                                self?.rollbackLearnedSession(sessionID: sid)
+                            }
+                        ) { [weak self] observation in
                             guard let self = self else { return }
-                            self.recordLearnedReplacement(source: source, target: target)
+                            self.recordLearnedObservation(observation)
                         }
                     }
                 }
@@ -797,53 +832,124 @@ public final class DictationCoordinator: ObservableObject {
         historyStore.clear()
     }
 
-    private func recordLearnedReplacement(source: String, target: String) {
-        let lowerSource = source.lowercased()
-        var didUpdate = false
-        var previousRule: WordReplacementRule?
-        var insertedRuleID: UUID?
+    private func rollbackLearnedSession(sessionID: UUID) {
+        guard sessionID == activeLearnSessionID,
+              let base = activeLearnBaseDictionary,
+              let post = activeLearnPostDictionary,
+              configStore.config.dictionary == post else {
+            return
+        }
+        activeLearnSessionID = nil
+        activeLearnBaseDictionary = nil
+        activeLearnPostDictionary = nil
+        configStore.update { cfg in
+            cfg.dictionary = base
+        }
+        if !stateMachine.isBusy {
+            hudController.hide()
+        }
+    }
+
+    private func recordLearnedObservation(_ observation: PostPasteEditObservationResult) {
+        guard !observation.pairs.isEmpty else { return }
+        var capturedOutcome: AutoLearnOutcome?
+        let isSameSession = (observation.sessionID == activeLearnSessionID)
+        let canSupersede = observation.supersededPrevious
+            && isSameSession
+            && activeLearnBaseDictionary != nil
+            && activeLearnPostDictionary == configStore.config.dictionary
+
+        let undoBaseSnapshot: DictionaryConfig? = canSupersede ? activeLearnBaseDictionary : nil
+        if !isSameSession {
+            activeLearnSessionID = observation.sessionID
+            activeLearnBaseDictionary = configStore.config.dictionary
+        }
 
         configStore.update { cfg in
-            if let idx = cfg.dictionary.rules.firstIndex(where: { $0.source.lowercased() == lowerSource }) {
-                if cfg.dictionary.rules[idx].target == target && cfg.dictionary.rules[idx].enabled {
-                    return
-                }
-                previousRule = cfg.dictionary.rules[idx]
-                cfg.dictionary.rules[idx].target = target
-                cfg.dictionary.rules[idx].enabled = true
-                cfg.dictionary.rules[idx].autoLearned = true
-                didUpdate = true
+            if canSupersede, let base = activeLearnBaseDictionary {
+                cfg.dictionary = base
+                capturedOutcome = DictionaryAutoLearner.recordObservedCorrections(
+                    observation.pairs,
+                    rawASRAliases: observation.rawASRAliases,
+                    appliedHits: observation.appliedHits,
+                    sourceBundleID: observation.appBundleID,
+                    sourceAppName: observation.appName,
+                    into: &cfg.dictionary
+                )
             } else {
-                let newRule = WordReplacementRule(source: source, target: target, enabled: true, autoLearned: true)
-                insertedRuleID = newRule.id
-                cfg.dictionary.rules.insert(newRule, at: 0)
-                didUpdate = true
+                let pairsToApply = (isSameSession && !observation.newlyCommittedPairs.isEmpty)
+                    ? observation.newlyCommittedPairs
+                    : observation.pairs
+                capturedOutcome = DictionaryAutoLearner.recordObservedCorrections(
+                    pairsToApply,
+                    rawASRAliases: observation.rawASRAliases,
+                    appliedHits: observation.appliedHits,
+                    sourceBundleID: observation.appBundleID,
+                    sourceAppName: observation.appName,
+                    into: &cfg.dictionary
+                )
             }
         }
-        if didUpdate && !stateMachine.isBusy {
-            hudController.showActionToast(
-                "已记住：\(source) → \(target)",
-                actionIcon: "arrow.uturn.backward",
-                actionTooltip: "撤回本次收录",
-                duration: 4.5
-            ) { [weak self] in
-                guard let self = self else { return }
-                self.configStore.update { cfg in
-                    if let prev = previousRule {
-                        if let idx = cfg.dictionary.rules.firstIndex(where: { $0.id == prev.id }) {
-                            cfg.dictionary.rules[idx] = prev
-                        }
-                    } else if let addedID = insertedRuleID {
-                        cfg.dictionary.rules.removeAll { $0.id == addedID }
-                    }
-                }
-                self.hudController.showToast("已撤回收录", isWarning: false, duration: 1.0)
+        activeLearnPostDictionary = configStore.config.dictionary
+
+        guard let outcome = capturedOutcome, !stateMachine.isBusy else {
+            return
+        }
+
+        let displayLearned: [LearnedCorrectionItem]
+        if !observation.newlyCommittedPairs.isEmpty {
+            let newKeys = Set(observation.newlyCommittedPairs.map { "\($0.source.lowercased())\u{1F}\($0.target)" })
+            let filtered = outcome.learnedPairs.filter {
+                newKeys.contains("\($0.source.lowercased())\u{1F}\($0.target)")
             }
+            displayLearned = filtered.isEmpty ? outcome.learnedPairs : filtered
+        } else {
+            displayLearned = outcome.learnedPairs
+        }
+
+        let message: String
+        let tooltip: String
+        let undoToastText: String
+        if let reverted = outcome.revertedHits.first {
+            message = "已暂停易误伤纠错：\(reverted.original) → \(reverted.replacement)"
+            tooltip = "撤回本次暂停"
+            undoToastText = "已恢复纠错"
+        } else if let first = displayLearned.first {
+            if displayLearned.count == 1 {
+                message = first.promotedToVocabulary
+                    ? "已学会：\(first.source) → \(first.target)"
+                    : "已记住：\(first.source) → \(first.target)"
+            } else {
+                message = "已学会 \(displayLearned.count) 处纠错：\(first.source) → \(first.target) 等"
+            }
+            tooltip = "撤回本次自动学习"
+            undoToastText = "已撤回自动学习"
+        } else {
+            return
+        }
+
+        let snapshot = undoBaseSnapshot ?? outcome.undoSnapshot
+        hudController.showActionToast(
+            message,
+            actionIcon: "arrow.uturn.backward",
+            actionTooltip: tooltip,
+            duration: 4.5
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.activeLearnSessionID = nil
+            self.activeLearnBaseDictionary = nil
+            self.activeLearnPostDictionary = nil
+            self.configStore.update { cfg in
+                cfg.dictionary.vocabulary = snapshot.vocabulary
+                cfg.dictionary.rules = snapshot.rules
+                cfg.dictionary.pendingAutoLearn = snapshot.pendingAutoLearn
+            }
+            self.hudController.showToast(undoToastText, isWarning: false, duration: 1.0)
         }
     }
 
     private func activeHotwords(from cfg: AppConfig) -> [String] {
-        cfg.dictionary.asrHotwords
+        []
     }
 
     private func refreshIdleState() {

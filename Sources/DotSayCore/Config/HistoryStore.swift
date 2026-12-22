@@ -87,6 +87,15 @@ public final class HistoryStore: ObservableObject {
         save()
     }
 
+    public func updateFinalText(id: UUID, finalText: String) {
+        let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
+        guard entries[idx].finalText != trimmed else { return }
+        entries[idx].finalText = trimmed
+        save()
+    }
+
     public func delete(id: UUID) {
         let before = entries.count
         entries.removeAll { $0.id == id }

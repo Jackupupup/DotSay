@@ -330,6 +330,11 @@ struct ConfigStoreTests {
 
     @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingEmptyAndCustomPrompt() throws {
         #expect(!LLMConfig.defaultSystemPrompt.isEmpty)
+        #expect(LLMCorrector.builtInSpeechKernel.contains("语音错听"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("补全并保留自然标点"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("忠于原意"))
+        #expect(!LLMConfig.defaultSystemPrompt.contains("语音错听"))
+        #expect(LLMConfig.defaultSystemPrompt == "去除无义语气词（嗯、呃、啊等）与明显口吃重复；单句省略句末句号。")
         #expect(LLMPipelineConfig().hasEffectivePrompt == true)
         #expect(!LLMConfig.defaultSystemPrompt.contains("[参考上下文"))
         #expect(!LLMConfig.defaultSystemPrompt.contains("[待校对语音文本]"))

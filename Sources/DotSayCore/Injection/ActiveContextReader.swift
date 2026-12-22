@@ -20,11 +20,13 @@ public struct ActiveInputContext: Equatable, Sendable {
         return !hasApp && !hasBefore && !hasAfter
     }
 
+    public static let userOutputAnchor = "（仅输出上方待校对文本的校对结果，严禁复述或拼接参考上下文）"
+
     public var hasFormattedContext: Bool {
         !formattedContextLines().isEmpty
     }
 
-    private func formattedContextLines() -> [String] {
+    func formattedContextLines() -> [String] {
         guard !isEmpty else { return [] }
         var contextLines: [String] = []
         if let app = appName.map({ ActiveContextReader.sanitizeContextText($0, maxLength: 80) }),
@@ -51,6 +53,8 @@ public struct ActiveInputContext: Equatable, Sendable {
         lines.append("")
         lines.append("[待校对语音文本]")
         lines.append(asrText)
+        lines.append("")
+        lines.append(Self.userOutputAnchor)
         return lines.joined(separator: "\n")
     }
 }
@@ -124,6 +128,7 @@ public enum ActiveContextReader {
         var cleaned = String(String.UnicodeScalarView(scalars))
             .replacingOccurrences(of: "[待校对语音文本]", with: " ")
             .replacingOccurrences(of: "[参考上下文", with: " ")
+            .replacingOccurrences(of: "[可能相关的个人常用词", with: " ")
 
         if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""
@@ -133,6 +138,23 @@ public enum ActiveContextReader {
             cleaned = String(cleaned.prefix(maxLength))
         }
         return cleaned
+    }
+
+    public static func isPlaceholderText(
+        _ text: String,
+        placeholder: String?,
+        accessibleLabel: String?
+    ) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        for candidate in [placeholder, accessibleLabel] {
+            if let c = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !c.isEmpty,
+               trimmed == c {
+                return true
+            }
+        }
+        return false
     }
 
     public static func capture(
@@ -169,7 +191,11 @@ public enum ActiveContextReader {
                !AXTextReader.isSecureTextField(element),
                AXTextReader.isElementEditable(element),
                let fullText = AXTextReader.readText(of: element, allowStaticTextFallback: false),
-               !fullText.isEmpty {
+               !isPlaceholderText(
+                   fullText,
+                   placeholder: AXTextReader.placeholderText(of: element),
+                   accessibleLabel: AXTextReader.accessibleLabel(of: element)
+               ) {
                 var rangeRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
                    let rangeValue = rangeRef,

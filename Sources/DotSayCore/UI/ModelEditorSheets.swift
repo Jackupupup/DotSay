@@ -1006,7 +1006,6 @@ public struct LLMProfileEditorSheet: View {
         var profile = editor.draft
         profile.preset = editor.selectedPreset
         let trimmedPrompt = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prompt = trimmedPrompt.isEmpty ? LLMConfig.defaultSystemPrompt : trimmedPrompt
         let start = Date()
         Task {
             do {
@@ -1014,7 +1013,7 @@ public struct LLMProfileEditorSheet: View {
                 let result = try await corrector.correctDetailed(
                     text: "呃那个今天我想测试一下语音输入纠错功能。",
                     profile: profile,
-                    systemPrompt: prompt
+                    systemPrompt: trimmedPrompt
                 )
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
                 let statusText: String

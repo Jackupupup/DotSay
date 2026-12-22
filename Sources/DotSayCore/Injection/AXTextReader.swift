@@ -448,6 +448,60 @@ public enum AXTextReader {
         return nil
     }
 
+    /// Reads accessibility description/title label (some Chromium/Electron editors expose placeholder copy here
+    /// rather than via `AXPlaceholderValue`).
+    public static func accessibleLabel(of element: AXUIElement) -> String? {
+        if let direct = readLabelAttribute(of: element) {
+            return direct
+        }
+        let container = resolveEditableContainer(from: element)
+        if container !== element, let containerLabel = readLabelAttribute(of: container) {
+            return containerLabel
+        }
+        return nil
+    }
+
+    /// Reads the UTF-16 selected text range (`location..<(location + length)`) if exposed by the editor.
+    public static func selectedTextRange(of element: AXUIElement) -> Range<Int>? {
+        if let direct = readCFRangeAttribute(kAXSelectedTextRangeAttribute as CFString, of: element) {
+            return direct
+        }
+        let container = resolveEditableContainer(from: element)
+        if container !== element {
+            return readCFRangeAttribute(kAXSelectedTextRangeAttribute as CFString, of: container)
+        }
+        return nil
+    }
+
+    /// Returns true while an input method (IME) reports an active marked/composing text range.
+    public static func hasMarkedText(of element: AXUIElement) -> Bool {
+        if let range = readCFRangeAttribute("AXMarkedTextRange" as CFString, of: element), !range.isEmpty {
+            return true
+        }
+        let container = resolveEditableContainer(from: element)
+        if container !== element,
+           let range = readCFRangeAttribute("AXMarkedTextRange" as CFString, of: container), !range.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private static func readCFRangeAttribute(_ attr: CFString, of element: AXUIElement) -> Range<Int>? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attr, &ref) == .success,
+              let value = ref,
+              CFGetTypeID(value) == AXValueGetTypeID() else {
+            return nil
+        }
+        var cfRange = CFRange(location: 0, length: 0)
+        guard AXValueGetValue(value as! AXValue, .cfRange, &cfRange),
+              cfRange.location >= 0,
+              cfRange.length >= 0 else {
+            return nil
+        }
+        return cfRange.location..<(cfRange.location + cfRange.length)
+    }
+
     private static func readPlaceholderAttribute(of element: AXUIElement) -> String? {
         var phRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPlaceholderValueAttribute as CFString, &phRef) == .success,
@@ -456,6 +510,20 @@ public enum AXTextReader {
         }
         let trimmed = ph.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func readLabelAttribute(of element: AXUIElement) -> String? {
+        for attr in [kAXDescriptionAttribute as CFString, kAXTitleAttribute as CFString] {
+            var ref: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, attr, &ref) == .success,
+               let text = ref as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return nil
     }
 
     /// Reads text from native AppKit fields as well as Electron / Chromium / WebKit contenteditable editors,

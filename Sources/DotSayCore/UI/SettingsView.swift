@@ -24,8 +24,6 @@ private final class SettingsViewModel: ObservableObject {
     @Published var editingASR: ASREditRequest?
     @Published var editingLLM: LLMEditRequest?
     @Published var inputDevices: [AudioInputDevice] = []
-    @Published var newRuleSource: String = ""
-    @Published var newRuleTarget: String = ""
     @Published var draggingASRID: UUID?
     @Published var draggingLLMID: UUID?
     @Published var historySearchQuery: String = ""
@@ -152,7 +150,7 @@ public struct SettingsView: View {
                 case .history:
                     historyTab
                 case .dictionary:
-                    dictionaryTab
+                    DictionarySettingsView(store: store)
                 case .triggers:
                     triggersTab
                 case .general:
@@ -378,21 +376,17 @@ public struct SettingsView: View {
     }
 
     private var llmSectionSubtitle: String {
-        if !store.config.llmPipeline.hasEffectivePrompt {
-            return "提示词为空，当前直接输出原始听写文本，不调用 AI 修改"
-        }
         if !store.config.llmPipeline.enabled {
             return "已关闭，当前直接输出原始听写文本"
         }
         if store.config.llmPipeline.profiles.count > 1 {
-            return "按从上到下顺序调用，失败自动保留原文"
+            return "内置语音错听纠错，按从上到下顺序调用，失败自动保留原文"
         }
-        return "将按下方提示词处理听写结果，失败自动保留原文"
+        return "内置语音错听纠错，并按下方风格处理听写结果，失败自动保留原文"
     }
 
     private var llmSection: some View {
-        let hasPrompt = store.config.llmPipeline.hasEffectivePrompt
-        let isAIActive = store.config.llmPipeline.enabled && hasPrompt
+        let isAIActive = store.config.llmPipeline.enabled
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center) {
@@ -415,17 +409,11 @@ public struct SettingsView: View {
                     }
                     .controlSize(.small)
 
-                    Toggle("", isOn: Binding(
-                        get: { store.config.llmPipeline.enabled && store.config.llmPipeline.hasEffectivePrompt },
-                        set: { newValue in
-                            store.update { $0.llmPipeline.enabled = newValue }
-                        }
-                    ))
+                    Toggle("", isOn: binding(\.llmPipeline.enabled))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .disabled(!hasPrompt)
-                    .help(hasPrompt ? "开启或关闭 AI 后处理" : "提示词为空时自动停用 AI 处理，填写提示词后可开启")
+                    .help("开启或关闭 AI 后处理")
                 }
             }
 
@@ -501,14 +489,14 @@ public struct SettingsView: View {
                 .opacity(isAIActive ? 1.0 : 0.52)
 
                 promptSection
-                    .opacity(hasPrompt && !store.config.llmPipeline.enabled ? 0.65 : 1.0)
+                    .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.65)
             }
         }
     }
 
     private var promptStatusBadgeText: String {
         if !store.config.llmPipeline.hasEffectivePrompt {
-            return "已清空 · 原样输出"
+            return "仅底层纠错"
         }
         if LLMConfig.isBuiltInConservativePrompt(store.config.llmPipeline.systemPrompt) {
             return "默认"
@@ -519,7 +507,7 @@ public struct SettingsView: View {
     private var promptSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("全局 AI 提示词")
+                Text("处理风格提示词")
                     .font(.subheadline.weight(.semibold))
                 sectionRoleBadge(promptStatusBadgeText)
                 Spacer()
@@ -537,7 +525,7 @@ public struct SettingsView: View {
                     )
 
                 if store.config.llmPipeline.systemPrompt.isEmpty {
-                    Text("留空则自动停用 AI 处理并逐字保留听写原文；输入提示词后将按要求处理文本。")
+                    Text("留空则仅运行底层内核（纠语音错听、保留自然标点与原话）；填写后将叠加自定义输出风格。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 8)
@@ -547,7 +535,7 @@ public struct SettingsView: View {
             }
 
             HStack(spacing: 8) {
-                Text("清空后将停用 AI 处理，原样输出听写原文")
+                Text("语音错听还原、自然标点、忠于原话与防回答均已内置；留空保留原话，关闭 AI 请使用上方开关。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -1006,7 +994,7 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Dictionary Tab
+    // MARK: - Sound Picker Helper
 
     @ViewBuilder
     private func soundPickerOptions(_ options: [SoundEffectPreset]) -> some View {
@@ -1015,169 +1003,6 @@ public struct SettingsView: View {
         }
         Divider()
         Text(SoundEffectPreset.none.displayName).tag(SoundEffectPreset.none)
-    }
-
-    private var hasHotwordCapableASR: Bool {
-        store.config.asrProfiles.contains { $0.enabled && $0.kind.supportsCloudHotwords }
-    }
-
-    private var dictionaryTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Toggle("键盘改词后自动收录", isOn: binding(\.dictionary.autoLearnEnabled))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                        Spacer()
-                        Text(store.config.dictionary.sendHotwordsToASR && hasHotwordCapableASR ? "本地替换 + 云端热词" : "仅本地生效")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Divider()
-
-                    Toggle("将词典作为热词发往云端听写模型", isOn: binding(\.dictionary.sendHotwordsToASR))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-
-                    Text("词替换默认仅在本地生效（对所有听写模型有效）；自动收录会自动跳过密码框、密码管理器、终端及 .env 等敏感窗口。开启云端热词后，会将最多 50 条已启用的目标词随当前云端听写请求发送（支持豆包流式、百炼多模态及 Whisper 兼容接口），以提升专有名词识别率。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if store.config.dictionary.sendHotwordsToASR && !hasHotwordCapableASR && !store.config.asrProfiles.isEmpty {
-                        Text("当前已启用的听写模型暂不支持云端热词，词典仅在本地自动替换生效。")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-                )
-
-                HStack(spacing: 8) {
-                    TextField("原词（如 dsay）", text: $vm.newRuleSource)
-                        .textFieldStyle(.roundedBorder)
-                    Text("→")
-                        .foregroundStyle(.secondary)
-                    TextField("替换为（如 DotSay）", text: $vm.newRuleTarget)
-                        .textFieldStyle(.roundedBorder)
-                    Button("添加") {
-                        addDictionaryRule()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(
-                        vm.newRuleSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || vm.newRuleTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-                }
-
-                if store.config.dictionary.rules.isEmpty {
-                    emptyCard(text: "暂无词替换规则。可在上方手动添加，或上屏后直接用键盘改错词，DotSay 会自动收录。")
-                } else {
-                    VStack(spacing: 8) {
-                        ForEach(store.config.dictionary.rules) { rule in
-                            HStack(spacing: 10) {
-                                Toggle("", isOn: Binding(
-                                    get: { rule.enabled },
-                                    set: { isOn in
-                                        store.update { cfg in
-                                            if let idx = cfg.dictionary.rules.firstIndex(where: { $0.id == rule.id }) {
-                                                cfg.dictionary.rules[idx].enabled = isOn
-                                            }
-                                        }
-                                    }
-                                ))
-                                .labelsHidden()
-                                .toggleStyle(.checkbox)
-
-                                Text(rule.source)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(rule.enabled ? .primary : .secondary)
-                                    .lineLimit(1)
-
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-
-                                Text(rule.target)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(rule.enabled ? .primary : .secondary)
-                                    .lineLimit(1)
-
-                                if rule.autoLearned {
-                                    Text("自动")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 4)
-                                                .fill(Color.secondary.opacity(0.12))
-                                        )
-                                }
-
-                                Spacer()
-
-                                Button {
-                                    store.update { cfg in
-                                        cfg.dictionary.rules.removeAll { $0.id == rule.id }
-                                    }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("删除")
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-                            )
-                        }
-                    }
-                }
-            }
-            .padding(18)
-        }
-    }
-
-    private func addDictionaryRule() {
-        let src = vm.newRuleSource.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dst = vm.newRuleTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !src.isEmpty, !dst.isEmpty, src != dst else { return }
-
-        store.update { cfg in
-            if let idx = cfg.dictionary.rules.firstIndex(where: { $0.source.lowercased() == src.lowercased() }) {
-                cfg.dictionary.rules[idx].target = dst
-                cfg.dictionary.rules[idx].enabled = true
-                cfg.dictionary.rules[idx].autoLearned = false
-            } else {
-                cfg.dictionary.rules.insert(
-                    WordReplacementRule(source: src, target: dst, enabled: true, autoLearned: false),
-                    at: 0
-                )
-            }
-        }
-        vm.newRuleSource = ""
-        vm.newRuleTarget = ""
     }
 
     // MARK: - General Tab (Launch, Output, Context & Permissions)

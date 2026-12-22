@@ -67,4 +67,32 @@ struct HUDTextScrollTests {
         #expect(window.measuredWidth == 0)
         #expect(window.scrollOffset == 0)
     }
+
+    @Test func actionToastPillExpandsToFitLongCorrectionWithoutTruncation() {
+        let messages = [
+            "已学会：cloud code → Claude Code",
+            "已学会：CapsWriter-Offline → CapsWriter-Offline",
+            "已学会：dot c → dotsay"
+        ]
+        for msg in messages {
+            let content = HUDContentState.actionToast(
+                message: msg,
+                actionIcon: "arrow.uturn.backward",
+                actionTooltip: "撤回本次自动学习"
+            )
+            let width = HUDMetrics.targetPillWidth(for: content, measuredTextWidth: 0, hasText: true)
+            let textWidth = HUDMetrics.measureTextWidth(msg)
+            #expect(width >= textWidth + 90)
+            #expect(width <= HUDMetrics.canvasWidth - 48)
+        }
+
+        let extreme = "已学会：" + String(repeating: "LongDictionaryWord", count: 8)
+        let extremeContent = HUDContentState.actionToast(
+            message: extreme,
+            actionIcon: "arrow.uturn.backward",
+            actionTooltip: "撤回本次自动学习"
+        )
+        #expect(HUDMetrics.targetPillWidth(for: extremeContent, measuredTextWidth: 0, hasText: true) <= HUDMetrics.maxActionToastWidth)
+        #expect(HUDMetrics.targetPillWidth(for: extremeContent, measuredTextWidth: 0, hasText: true, maxWidth: 400) == 400)
+    }
 }

@@ -30,12 +30,16 @@ public enum HUDContentState: Equatable {
     }
 }
 
-private enum HUDMetrics {
-    static let canvasWidth: CGFloat = 460
+enum HUDMetrics {
+    static let canvasWidth: CGFloat = 680
     static let canvasHeight: CGFloat = 104
     static let capsuleHeight: CGFloat = 36
     static let horizontalPadding: CGFloat = 30 // 15 left + 15 right
     static let maxTextWidth: CGFloat = 176
+    static let maxToastWidth: CGFloat = 460
+    static let maxActionToastWidth: CGFloat = 620
+    static let toastChromeWidth: CGFloat = 60 // 30 padding + icon + spacing + kerning margin
+    static let actionToastChromeWidth: CGFloat = 98 // 30 padding + icon + 2×8 spacing + 22 undo button + kerning margin
     static let textFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
 
     static func measureTextWidth(_ text: String) -> CGFloat {
@@ -43,7 +47,12 @@ private enum HUDMetrics {
         return ceil((text as NSString).size(withAttributes: [.font: textFont]).width)
     }
 
-    static func targetPillWidth(for content: HUDContentState, measuredTextWidth: CGFloat, hasText: Bool) -> CGFloat {
+    static func targetPillWidth(
+        for content: HUDContentState,
+        measuredTextWidth: CGFloat,
+        hasText: Bool,
+        maxWidth: CGFloat = maxActionToastWidth
+    ) -> CGFloat {
         switch content {
         case .recording:
             if !hasText {
@@ -54,9 +63,9 @@ private enum HUDMetrics {
         case .processing(let stage):
             return max(96, min(220, measureTextWidth(stage) + 56))
         case .toast(let message, _):
-            return max(82, min(240, measureTextWidth(message) + 48))
+            return max(82, min(min(maxToastWidth, maxWidth), measureTextWidth(message) + toastChromeWidth))
         case .actionToast(let message, _, _):
-            return max(120, min(320, measureTextWidth(message) + 80))
+            return max(120, min(min(maxActionToastWidth, maxWidth), measureTextWidth(message) + actionToastChromeWidth))
         }
     }
 }
@@ -136,6 +145,7 @@ public final class HUDViewModel: ObservableObject {
     @Published public var animatedPillWidth: CGFloat = 78.0
     @Published public var animatedScrollOffset: CGFloat = 0.0
     public var onToastAction: (() -> Void)?
+    public var maxAvailablePillWidth: CGFloat = HUDMetrics.maxActionToastWidth
 
     private var rawLevel: Float = 0.0
     private var textWindow = HUDStreamingTextWindow(maxTextWidth: HUDMetrics.maxTextWidth)
@@ -199,7 +209,8 @@ public final class HUDViewModel: ObservableObject {
         HUDMetrics.targetPillWidth(
             for: content,
             measuredTextWidth: measuredTextWidth,
-            hasText: !partialText.isEmpty
+            hasText: !partialText.isEmpty,
+            maxWidth: maxAvailablePillWidth
         )
     }
 
@@ -356,6 +367,7 @@ private struct SpokenlyFlowCapsuleView: View {
                     .foregroundStyle(Color.white.opacity(0.94))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(1)
                 Button {
                     viewModel.onToastAction?()
                 } label: {
@@ -771,6 +783,7 @@ public final class HUDPanelController {
             ?? NSScreen.main
         guard let targetScreen = targetScreen else { return }
         let visible = targetScreen.visibleFrame
+        viewModel.maxAvailablePillWidth = min(HUDMetrics.maxActionToastWidth, max(320, visible.width - 80))
         let x = visible.midX - HUDMetrics.canvasWidth / 2
         let y = visible.minY + 12
         panel.setFrame(

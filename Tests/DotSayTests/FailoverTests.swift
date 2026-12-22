@@ -131,29 +131,60 @@ struct FailoverTests {
         #expect(translated.allFailed == false)
     }
 
-    @Test func emptyPromptSkipsLLMCompletelyAndPreservesRawTextVerbatim() async {
+    @Test func disabledPipelineSkipsLLMAndEmptyStyleUsesBuiltInKernelOnly() async {
         var profile = LLMProfile.bailianDefault(name: "主力百炼")
         profile.apiKey = "dummy-1"
         let ctx = ActiveInputContext(appName: "Orca", beforeCursor: "原本输入框里的内容", afterCursor: "")
 
+        let disabledPipeline = LLMPipelineConfig(enabled: false, systemPrompt: LLMConfig.defaultSystemPrompt, profiles: [profile])
+        var disabledInvoked = false
+        let rawDisabled = "呃今天把每一个字都原封不动录下来。"
+        let disabledResult = await LLMCorrector.correctWithFailover(
+            text: rawDisabled,
+            pipeline: disabledPipeline,
+            context: ctx,
+            runner: { _, _, _ in
+                disabledInvoked = true
+                return "被修改过的内容"
+            }
+        )
+        #expect(disabledInvoked == false)
+        #expect(disabledResult.text == rawDisabled)
+        #expect(disabledResult.providerName == nil)
+        #expect(disabledResult.didFallback == false)
+        #expect(disabledResult.allFailed == false)
+
         for emptyPrompt in ["", "   \n\t  "] {
             let pipeline = LLMPipelineConfig(enabled: true, systemPrompt: emptyPrompt, profiles: [profile])
             var invoked = false
-            let raw = "呃今天把每一个字都原封不动录下来。"
+            var seenPrompt = ""
+            let raw = "呃今天帮我打包婴儿本地。"
             let result = await LLMCorrector.correctWithFailover(
                 text: raw,
                 pipeline: pipeline,
                 context: ctx,
-                runner: { _, _, _ in
+                runner: { _, _, prompt in
                     invoked = true
-                    return "被修改过的内容"
+                    seenPrompt = prompt
+                    return "呃今天帮我打包到应用本地。"
                 }
             )
-            #expect(invoked == false)
-            #expect(result.text == raw)
-            #expect(result.providerName == nil)
-            #expect(result.didFallback == false)
+            #expect(invoked == true)
+            #expect(seenPrompt == LLMCorrector.builtInSpeechKernel)
+            #expect(result.text == "呃今天帮我打包到应用本地。")
+            #expect(result.providerName == "主力百炼")
             #expect(result.allFailed == false)
+
+            // Kernel-only mode must still guard against over-deletion
+            let rawWithTail = "我是不是本地还有一次修改没有同步到云端，只读告诉我。"
+            let guarded = await LLMCorrector.correctWithFailover(
+                text: rawWithTail,
+                pipeline: pipeline,
+                runner: { _, _, _ in
+                    return "我是不是本地还有一次修改没有同步到云端？"
+                }
+            )
+            #expect(guarded.text == rawWithTail)
         }
     }
 
@@ -192,21 +223,36 @@ struct FailoverTests {
         #expect(ASRProviderKind.deepseekASR.supportsCloudHotwords == false)
     }
 
-    @Test func llmContextIsolationAddendumIsAttachedOnlyWhenContextExists() async {
+    @Test func llmStaticSystemPromptStaysIdenticalAcrossContextAndHintsForPrefixCache() async {
         let basePrompt = LLMConfig.defaultSystemPrompt
-        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil) == basePrompt)
-
-        let emptyContext = ActiveInputContext(appName: nil, beforeCursor: "   ", afterCursor: "")
-        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: emptyContext) == basePrompt)
-
-        let strippedOnlyContext = ActiveInputContext(appName: nil, beforeCursor: "[待校对语音文本]", afterCursor: "")
-        #expect(strippedOnlyContext.hasFormattedContext == false)
-        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: strippedOnlyContext) == basePrompt)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: "", context: nil) == LLMCorrector.builtInSpeechKernel)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: "   ", context: nil) == LLMCorrector.builtInSpeechKernel)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: LLMCorrector.builtInSpeechKernel, context: nil) == LLMCorrector.builtInSpeechKernel)
 
         let realContext = ActiveInputContext(appName: "Cursor", beforeCursor: "hello ", afterCursor: "")
-        let augmented = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext)
-        #expect(augmented.hasPrefix(basePrompt))
-        #expect(augmented.contains(LLMCorrector.contextIsolationSystemAddendum))
+        let hint = DictionaryCandidateHint(entryID: UUID(), word: "spokenly", matchedAliases: ["spoken"])
+
+        let promptNone = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil, dictionaryHints: [])
+        let promptContextOnly = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext, dictionaryHints: [])
+        let promptHintOnly = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil, dictionaryHints: [hint])
+        let promptBoth = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext, dictionaryHints: [hint])
+
+        // Byte-for-byte identical across all 4 combinations for KV prefix cache stability
+        #expect(promptNone == promptContextOnly)
+        #expect(promptNone == promptHintOnly)
+        #expect(promptNone == promptBoth)
+        #expect(promptNone.hasPrefix(LLMCorrector.builtInSpeechKernel))
+        #expect(promptNone.contains("用户风格要求：\(basePrompt)"))
+
+        // Custom style prompt still gets byte-0 kernel prefix and is idempotent
+        let customStyle = "整理为简洁的英文邮件"
+        let customEffective = LLMCorrector.effectiveSystemPrompt(basePrompt: customStyle, context: realContext, dictionaryHints: [hint])
+        #expect(customEffective.hasPrefix(LLMCorrector.builtInSpeechKernel))
+        #expect(customEffective.contains("用户风格要求：\(customStyle)"))
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: customEffective, context: nil, dictionaryHints: []) == customEffective)
+
+        // Idempotent: calling effectiveSystemPrompt again (e.g. correctWithFailover -> correctDetailed) must not double-wrap
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: promptNone, context: realContext, dictionaryHints: [hint]) == promptNone)
 
         var profile = LLMProfile.bailianDefault(name: "主力")
         profile.apiKey = "dummy-1"
@@ -222,7 +268,6 @@ struct FailoverTests {
                 return input
             }
         )
-        #expect(seenPromptWithoutContext == basePrompt)
 
         var seenPromptWithContext = ""
         _ = await LLMCorrector.correctWithFailover(
@@ -234,7 +279,10 @@ struct FailoverTests {
                 return "测试一下"
             }
         )
-        #expect(seenPromptWithContext.contains(LLMCorrector.contextIsolationSystemAddendum))
+
+        #expect(seenPromptWithoutContext == seenPromptWithContext)
+        #expect(seenPromptWithContext.hasPrefix(LLMCorrector.builtInSpeechKernel))
+        #expect(seenPromptWithContext.contains("用户风格要求：\(basePrompt)"))
     }
 
     private func makeTonePCM(sampleCount: Int, amplitude: Int16 = 4000) -> Data {
