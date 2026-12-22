@@ -20,6 +20,13 @@ public final class HTTPASRClient {
     }
 
     public static func testConnection(profile: ASRProfile) async throws -> Int {
+        if profile.kind == .localSenseVoice {
+            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
+            return try await LocalSenseVoiceEngine.shared.warmUpAndTest(
+                modelID: modelID,
+                language: profile.localLanguage
+            )
+        }
         guard profile.hasValidCredentials else {
             throw ASRError.missingCredentials
         }
@@ -31,6 +38,14 @@ public final class HTTPASRClient {
     }
 
     public func transcribe(pcmData: Data, profile: ASRProfile, hotwords: [String] = []) async throws -> String {
+        if profile.kind == .localSenseVoice {
+            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
+            return try await LocalSenseVoiceEngine.shared.transcribe(
+                pcmData: pcmData,
+                modelID: modelID,
+                language: profile.localLanguage
+            )
+        }
         guard profile.hasValidCredentials else {
             throw ASRError.missingCredentials
         }
@@ -42,6 +57,13 @@ public final class HTTPASRClient {
         let sanitizedHotwords = DoubaoProtocol.sanitizeHotwords(hotwords)
 
         switch profile.kind {
+        case .localSenseVoice:
+            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
+            return try await LocalSenseVoiceEngine.shared.transcribe(
+                pcmData: pcmData,
+                modelID: modelID,
+                language: profile.localLanguage
+            )
         case .bailianMultimodal:
             return try await transcribeBailianMultimodal(wavData: wavData, profile: profile, hotwords: sanitizedHotwords)
         case .deepseekASR:

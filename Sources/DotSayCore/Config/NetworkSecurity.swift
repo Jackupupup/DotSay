@@ -145,6 +145,10 @@ public enum LogSanitizer {
             switch asrError {
             case .missingCredentials:
                 return "ASRError.missingCredentials"
+            case .localModelNotInstalled:
+                return "ASRError.localModelNotInstalled"
+            case .localInferenceFailed(let msg):
+                return "ASRError.localInferenceFailed(\(redactSecrets(in: msg)))"
             case .invalidEndpoint:
                 return "ASRError.invalidEndpoint"
             case .serverError(let code, _):

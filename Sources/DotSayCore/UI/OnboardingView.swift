@@ -45,6 +45,7 @@ public struct OnboardingView: View {
     var onFinish: () -> Void
 
     @StateObject private var vm = OnboardingViewModel()
+    @ObservedObject private var localASR = LocalASRManager.shared
     private let refreshTimer = Timer.publish(every: 0.8, on: .main, in: .common).autoconnect()
 
     public init(
@@ -80,9 +81,10 @@ public struct OnboardingView: View {
             Divider()
             footerBar
         }
-        .frame(width: 540, height: 460)
+        .frame(width: 540, height: 500)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
+            localASR.refreshInstallState()
             vm.refreshPermissions(onAllGranted: onRestartInputMonitor)
             if !store.config.hasCompletedOnboarding
                 && vm.micGranted && vm.inputGranted && vm.axGranted
@@ -181,7 +183,7 @@ public struct OnboardingView: View {
                 HStack(spacing: 6) {
                     stepPill(index: 0, title: "1. 系统权限")
                     Text("›").foregroundStyle(.tertiary).font(.caption)
-                    stepPill(index: 1, title: "2. 云端模型")
+                    stepPill(index: 1, title: "2. 听写模型")
                     Text("›").foregroundStyle(.tertiary).font(.caption)
                     stepPill(index: 2, title: "3. 试一试")
                 }
@@ -318,7 +320,7 @@ public struct OnboardingView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Text("全部权限已就绪，点击「下一步」配置云端模型。")
+                    Text("全部权限已就绪，点击「下一步」配置听写模型。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -372,26 +374,30 @@ public struct OnboardingView: View {
     // MARK: - Step 1: Models
 
     private var modelsStep: some View {
-        let readyASR = store.config.asrProfiles.filter { $0.enabled && $0.hasValidCredentials }
+        let readyCloudASR = store.config.asrProfiles.filter {
+            $0.kind != .localSenseVoice && $0.enabled && $0.hasValidCredentials
+        }
         let readyLLM = store.config.llmPipeline.profiles.filter { $0.enabled && $0.hasValidCredentials }
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("接入云端语音与润色模型")
+                Text("配置听写模型")
                     .font(.title3.weight(.semibold))
-                Text("只需填入自己云端账号的 API Key，凭据仅以 0600 权限保存在本机。录音与转写文本仅发送至你配置的 HTTPS/WSS 服务；应用名与光标上下文默认关闭，可在「设置 → 通用」按需开启。")
+                Text("没有 API Key 可直接下载免费本地模型离线使用；也可以填入自己的云端 API Key 获得更高准确率。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            localModelOnboardingCard
+
             modelSummaryCard(
-                title: "听写模型（语音转文字）",
-                summary: readyASR.isEmpty
-                    ? "尚未配置有效听写模型"
-                    : "已就绪：\(readyASR.map(\.name).joined(separator: "、"))",
-                isReady: !readyASR.isEmpty,
-                buttonTitle: "+ 添加听写模型"
+                title: "云端 API 听写（自带 Key，可选）",
+                summary: readyCloudASR.isEmpty
+                    ? "支持豆包流式、百炼、DeepSeek、OpenAI 等，精度更高"
+                    : "已就绪：\(readyCloudASR.map(\.name).joined(separator: "、"))",
+                isReady: !readyCloudASR.isEmpty,
+                buttonTitle: "+ 添加云端模型"
             ) {
                 vm.editingASR = OnboardingASREditRequest(profile: .doubaoDefault(name: "豆包流式 2.0"), isNew: true)
             }
@@ -399,7 +405,7 @@ public struct OnboardingView: View {
             modelSummaryCard(
                 title: "AI 处理模型（纠错润色，可选）",
                 summary: readyLLM.isEmpty
-                    ? "可选配置，未填时直接输出原始识别文本"
+                    ? "可选配置，未填时直接输出原始听写文本"
                     : "已就绪：\(readyLLM.map(\.name).joined(separator: "、"))",
                 isReady: !readyLLM.isEmpty,
                 buttonTitle: "+ 添加 AI 模型"
@@ -417,6 +423,159 @@ public struct OnboardingView: View {
             }
 
             Spacer()
+        }
+    }
+
+    private var isLocalSenseVoiceEnabled: Bool {
+        store.config.asrProfiles.contains { $0.kind == .localSenseVoice && $0.enabled }
+    }
+
+    private var localModelOnboardingCard: some View {
+        let state = localASR.installState
+        let enabledInConfig = isLocalSenseVoiceEnabled
+        let cardReady = state.isReady && enabledInConfig
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(cardReady || state.isReady ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("本地离线听写（SenseVoice Small）")
+                            .font(.system(size: 13.5, weight: .medium))
+                        Text("免 API Key")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Color.green)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.green.opacity(0.14)))
+                    }
+                    Text(localCardSubtitle(state: state, enabledInConfig: enabledInConfig))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer()
+
+                switch state {
+                case .ready:
+                    if enabledInConfig {
+                        Text("已启用")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.green)
+                    } else {
+                        Button("立即启用") {
+                            activateLocalSenseVoiceProfile()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                case .notInstalled:
+                    Button("一键下载并启用") {
+                        localASR.startDownload {
+                            activateLocalSenseVoiceProfile()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                case .downloading:
+                    Button("取消") {
+                        localASR.cancelDownload()
+                    }
+                    .controlSize(.small)
+                case .verifying:
+                    ProgressView()
+                        .controlSize(.small)
+                case .failed:
+                    Button("重试") {
+                        localASR.startDownload {
+                            activateLocalSenseVoiceProfile()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
+            if case .downloading(let stage, let progress, let received, let total) = state {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(stage)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(formatOnboardingByteProgress(received: received, total: total))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if let progress {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                    }
+                }
+                .padding(.leading, 21)
+            } else if case .verifying(let stage) = state {
+                Text(stage)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 21)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(cardReady ? Color.green.opacity(0.28) : Color.secondary.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private func localCardSubtitle(state: LocalASRInstallState, enabledInConfig: Bool) -> String {
+        switch state {
+        case .ready:
+            return enabledInConfig
+                ? "本地离线模型已就绪（SenseVoice Small），无需 API Key"
+                : "本地模型已下载，点击「立即启用」即可离线听写"
+        case .notInstalled:
+            return "免费离线 · 支持中英混排与标点（需下载约 168 MB）"
+        case .downloading:
+            return "下载完成后将自动启用"
+        case .verifying:
+            return "正在校验并安装本地组件…"
+        case .failed(let message):
+            return message
+        }
+    }
+
+    private func formatOnboardingByteProgress(received: Int64, total: Int64?) -> String {
+        let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+        if let total, total > 0 {
+            let sum = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "\(got) / \(sum)"
+        }
+        return got
+    }
+
+    private func activateLocalSenseVoiceProfile() {
+        store.update { cfg in
+            cfg.asrProfiles.removeAll { !$0.hasValidCredentials && $0.kind != .localSenseVoice }
+            if let idx = cfg.asrProfiles.firstIndex(where: { $0.kind == .localSenseVoice }) {
+                cfg.asrProfiles[idx].enabled = true
+                if cfg.asrProfiles[idx].model.isEmpty {
+                    cfg.asrProfiles[idx].model = LocalASRModelID.senseVoiceSmall
+                }
+            } else {
+                cfg.asrProfiles.insert(.localSenseVoiceDefault(), at: 0)
+            }
         }
     }
 

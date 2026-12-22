@@ -102,6 +102,7 @@ public struct SettingsView: View {
 
     @StateObject private var vm = SettingsViewModel()
     @ObservedObject private var launchAtLogin = LaunchAtLoginManager.shared
+    @ObservedObject private var localASR = LocalASRManager.shared
     private let permissionRefreshTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     @MainActor
@@ -318,6 +319,7 @@ public struct SettingsView: View {
                             subtitle: profile.summarySubtitle,
                             enabled: profile.enabled,
                             ready: profile.hasValidCredentials,
+                            unreadyLabel: profile.kind == .localSenseVoice ? "未下载" : "未填凭据",
                             isReorderable: isReorderable,
                             isDragging: vm.draggingASRID == profile.id,
                             onToggle: { isOn in
@@ -560,6 +562,7 @@ public struct SettingsView: View {
         subtitle: String,
         enabled: Bool,
         ready: Bool,
+        unreadyLabel: String = "未填凭据",
         isReorderable: Bool,
         isDragging: Bool,
         onToggle: @escaping (Bool) -> Void,
@@ -597,7 +600,7 @@ public struct SettingsView: View {
                         .foregroundStyle(enabled ? .primary : .secondary)
                         .lineLimit(1)
                     if !ready {
-                        Text("未填凭据")
+                        Text(unreadyLabel)
                             .font(.system(size: 10))
                             .foregroundStyle(.orange)
                     }

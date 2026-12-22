@@ -48,7 +48,7 @@ public final class OnboardingWindowController {
         let window = NSWindow(contentViewController: hosting)
         window.title = "DotSay 引导"
         window.styleMask = [.titled, .closable]
-        window.setContentSize(NSSize(width: 540, height: 460))
+        window.setContentSize(NSSize(width: 540, height: 500))
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
         window.collectionBehavior = [.moveToActiveSpace]

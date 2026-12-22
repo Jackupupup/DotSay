@@ -2,6 +2,8 @@ import Foundation
 
 public enum ASRError: LocalizedError {
     case missingCredentials
+    case localModelNotInstalled
+    case localInferenceFailed(String)
     case invalidEndpoint(String)
     case serverError(code: UInt32, message: String)
     case connectionFailed(String)
@@ -11,6 +13,8 @@ public enum ASRError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .missingCredentials: return "尚未配置语音识别 API 凭据"
+        case .localModelNotInstalled: return "本地听写模型尚未下载，请在「设置 → 模型」中下载"
+        case .localInferenceFailed(let msg): return "本地语音识别失败：\(msg)"
         case .invalidEndpoint(let url): return "无效或非加密（HTTPS/WSS）的语音识别端点：\(url)"
         case .serverError(let code, let message):
             let lower = message.lowercased()

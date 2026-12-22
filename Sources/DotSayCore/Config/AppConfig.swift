@@ -1160,6 +1160,8 @@ public struct LLMConfig: Codable, Equatable, Sendable {
 }
 
 public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
+    // Local
+    case local
     // Domestic
     case volcengine
     case bailian
@@ -1180,6 +1182,7 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
+        case .local: return "本地离线"
         case .volcengine: return "火山引擎"
         case .bailian: return "阿里云百炼"
         case .deepseek: return "DeepSeek"
@@ -1192,6 +1195,7 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var shortBadge: String {
         switch self {
+        case .local: return "本地离线"
         case .volcengine: return "火山引擎"
         case .bailian: return "阿里云百炼"
         case .deepseek: return "DeepSeek"
@@ -1204,6 +1208,7 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public static func infer(from kind: ASRProviderKind) -> ASRVendor {
         switch kind {
+        case .localSenseVoice: return .local
         case .doubaoStreaming: return .volcengine
         case .bailianMultimodal: return .bailian
         case .deepseekASR: return .deepseek
@@ -1213,6 +1218,7 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum ASRProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case localSenseVoice
     case doubaoStreaming
     case bailianMultimodal
     case deepseekASR
@@ -1222,6 +1228,7 @@ public enum ASRProviderKind: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var displayName: String {
         switch self {
+        case .localSenseVoice: return "本地 SenseVoice Small"
         case .doubaoStreaming: return "豆包流式 2.0"
         case .bailianMultimodal: return "多模态音频 (Chat Audio)"
         case .deepseekASR: return "DeepSeek 语音识别 (/tools/asr)"
@@ -1233,7 +1240,7 @@ public enum ASRProviderKind: String, Codable, CaseIterable, Identifiable, Sendab
         switch self {
         case .doubaoStreaming, .bailianMultimodal, .openAIWhisper:
             return true
-        case .deepseekASR:
+        case .deepseekASR, .localSenseVoice:
             return false
         }
     }
@@ -1260,6 +1267,9 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
     public var apiKey: String
     public var timeoutSeconds: Double
 
+    // Local offline ASR fields (SenseVoice)
+    public var localLanguage: String
+
     public init(
         id: UUID = UUID(),
         name: String,
@@ -1275,7 +1285,8 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         baseURL: String = "",
         model: String = "",
         apiKey: String = "",
-        timeoutSeconds: Double = 15.0
+        timeoutSeconds: Double = 15.0,
+        localLanguage: String = "auto"
     ) {
         self.id = id
         self.name = name
@@ -1292,12 +1303,13 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = model
         self.apiKey = apiKey
         self.timeoutSeconds = timeoutSeconds
+        self.localLanguage = localLanguage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, enabled, vendor, kind
         case doubaoEndpoint, doubaoResourceId, doubaoAuthMode, doubaoApiKey, doubaoAppId, doubaoAccessToken
-        case baseURL, model, apiKey, timeoutSeconds
+        case baseURL, model, apiKey, timeoutSeconds, localLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -1320,10 +1332,14 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
         self.timeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 15.0
+        self.localLanguage = try c.decodeIfPresent(String.self, forKey: .localLanguage) ?? "auto"
     }
 
-    public var hasValidCredentials: Bool {
+    public func isReady(localAssetCheck: (String) -> Bool = { LocalASRManager.isAssetReady(modelID: $0) }) -> Bool {
         switch kind {
+        case .localSenseVoice:
+            let modelID = model.isEmpty ? LocalASRModelID.senseVoiceSmall : model
+            return localAssetCheck(modelID)
         case .doubaoStreaming:
             switch doubaoAuthMode {
             case .apiKey:
@@ -1342,8 +1358,14 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    public var hasValidCredentials: Bool {
+        isReady()
+    }
+
     public var summarySubtitle: String {
         switch kind {
+        case .localSenseVoice:
+            return "SenseVoice Small · \(LocalASRLanguage.displayShortName(for: localLanguage))"
         case .doubaoStreaming:
             switch doubaoResourceId {
             case "volc.seedasr.sauc.duration", "": return "豆包流式语音识别 2.0"
@@ -1357,6 +1379,18 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         case .openAIWhisper:
             return model.isEmpty ? "Whisper 兼容 · 未填模型" : model
         }
+    }
+
+    public static func localSenseVoiceDefault(name: String = "SenseVoice Small（本地）") -> ASRProfile {
+        ASRProfile(
+            name: name,
+            enabled: true,
+            vendor: .local,
+            kind: .localSenseVoice,
+            model: LocalASRModelID.senseVoiceSmall,
+            timeoutSeconds: 30.0,
+            localLanguage: "auto"
+        )
     }
 
     public static func doubaoDefault(name: String = "豆包流式 2.0") -> ASRProfile {

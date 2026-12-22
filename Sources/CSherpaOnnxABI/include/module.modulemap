@@ -1,0 +1,4 @@
+module CSherpaOnnxABI {
+    header "sherpa_onnx_abi.h"
+    export *
+}

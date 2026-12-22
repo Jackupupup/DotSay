@@ -12,7 +12,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CSherpaOnnxABI",
+            path: "Sources/CSherpaOnnxABI",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "DotSayCore",
+            dependencies: ["CSherpaOnnxABI"],
             linkerSettings: [
                 .linkedLibrary("z")
             ]

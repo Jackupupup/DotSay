@@ -5,13 +5,20 @@ import Testing
 @Suite("ProviderCatalog")
 struct ProviderCatalogTests {
     @Test func curatedCloudVendorsRegisteredAndNoLocalModels() {
-        #expect(ASRVendor.allCases.count == 7)
+        #expect(ASRVendor.allCases.count == 8)
         #expect(LLMPreset.allCases.count == 13)
+        #expect(ASRVendor.allCases.contains(.local))
         #expect(ASRVendor.allCases.contains(.deepseek))
         #expect(LLMPreset.allCases.contains(.kimi))
         #expect(LLMPreset.allCases.contains(.siliconflow))
         #expect(LLMPreset.allCases.contains(.xai))
         #expect(ASRVendor.allCases.contains(.siliconflow))
+
+        let localMeta = ProviderCatalog.meta(for: .local)
+        #expect(localMeta.group == .local)
+        #expect(localMeta.defaultKind == .localSenseVoice)
+        #expect(localMeta.recommendedModels.first?.modelID == LocalASRModelID.senseVoiceSmall)
+        #expect(ASRProviderKind.localSenseVoice.supportsCloudHotwords == false)
 
         for vendor in ASRVendor.allCases {
             let meta = ProviderCatalog.meta(for: vendor)
@@ -46,7 +53,14 @@ struct ProviderCatalogTests {
             #expect(profile.apiKey.isEmpty)
             #expect(profile.doubaoApiKey.isEmpty)
             #expect(profile.doubaoAccessToken.isEmpty)
-            #expect(!profile.hasValidCredentials)
+            if vendor == .local {
+                #expect(profile.kind == .localSenseVoice)
+                #expect(profile.model == LocalASRModelID.senseVoiceSmall)
+                #expect(profile.isReady(localAssetCheck: { _ in false }) == false)
+                #expect(profile.isReady(localAssetCheck: { _ in true }) == true)
+            } else {
+                #expect(!profile.hasValidCredentials)
+            }
             #expect(profile.baseURL == meta.defaultBaseURL)
             if meta.defaultKind != .doubaoStreaming {
                 #expect(profile.model == (meta.recommendedModels.first?.modelID ?? ""))

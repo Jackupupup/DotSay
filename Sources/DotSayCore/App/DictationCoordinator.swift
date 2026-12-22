@@ -101,6 +101,7 @@ public final class DictationCoordinator: ObservableObject {
         }
         editLearner.cancel()
         cancelActiveSession(playSound: false, showToast: false)
+        LocalSenseVoiceEngine.shared.unloadImmediately()
         duckingDelayTask?.cancel()
         duckingDelayTask = nil
         audioDucker.restoreImmediately()
@@ -160,6 +161,14 @@ public final class DictationCoordinator: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] cfg in
                 self?.applyConfigToComponents(cfg)
+            }
+            .store(in: &cancellables)
+
+        LocalASRManager.shared.$installState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self = self, !self.stateMachine.isBusy else { return }
+                self.refreshIdleState()
             }
             .store(in: &cancellables)
     }

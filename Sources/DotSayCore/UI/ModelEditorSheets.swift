@@ -23,9 +23,12 @@ private struct VendorSidebarRow: View {
     let sfSymbol: String
     let isSelected: Bool
     let isRecommended: Bool
+    var customBadge: String? = nil
+    var badgeTint: Color = .accentColor
     let action: () -> Void
 
     var body: some View {
+        let badgeLabel = customBadge ?? (isRecommended ? "推荐" : nil)
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: sfSymbol)
@@ -40,15 +43,15 @@ private struct VendorSidebarRow: View {
 
                 Spacer(minLength: 4)
 
-                if isRecommended {
-                    Text("推荐")
+                if let badgeLabel {
+                    Text(badgeLabel)
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(badgeTint)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule()
-                                .fill(Color.accentColor.opacity(isSelected ? 0.18 : 0.11))
+                                .fill(badgeTint.opacity(isSelected ? 0.18 : 0.11))
                         )
                         .fixedSize()
                 }
@@ -308,6 +311,7 @@ private final class ASREditorModel: ObservableObject {
 
 public struct ASRProfileEditorSheet: View {
     @StateObject private var editor: ASREditorModel
+    @ObservedObject private var localASR = LocalASRManager.shared
     var isNew: Bool
     var onSave: (ASRProfile) -> Void
     var onCancel: () -> Void
@@ -349,6 +353,8 @@ public struct ASRProfileEditorSheet: View {
                                     sfSymbol: item.sfSymbol,
                                     isSelected: editor.selectedVendor == item.vendor,
                                     isRecommended: item.isRecommended,
+                                    customBadge: item.vendor == .local ? "免 Key" : nil,
+                                    badgeTint: item.vendor == .local ? .green : .accentColor,
                                     action: {
                                         editor.selectVendor(item.vendor, isNew: isNew)
                                     }
@@ -381,8 +387,11 @@ public struct ASRProfileEditorSheet: View {
                             }
                         }
 
-                        // Unified 2-row primary card
-                        VStack(alignment: .leading, spacing: 12) {
+                        // Primary configuration card
+                        if editor.draft.kind == .localSenseVoice {
+                            localModelManagementCard
+                        } else {
+                            VStack(alignment: .leading, spacing: 12) {
                             if editor.selectedVendor == .custom {
                                 labeledRow("接入协议") {
                                     Picker("", selection: $editor.draft.kind) {
@@ -509,25 +518,38 @@ public struct ASRProfileEditorSheet: View {
                                     }
                                 }
                             }
+                            }
+                            .padding(14)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color(nsColor: .controlBackgroundColor))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+                            )
                         }
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-                        )
 
                         if editor.showAdvanced {
                             VStack(alignment: .leading, spacing: 10) {
                                 labeledRow("显示名称") {
-                                    TextField("如：豆包流式 2.0", text: $editor.draft.name)
-                                        .textFieldStyle(.roundedBorder)
+                                    TextField(
+                                        editor.draft.kind == .localSenseVoice ? "如：SenseVoice Small（本地）" : "如：豆包流式 2.0",
+                                        text: $editor.draft.name
+                                    )
+                                    .textFieldStyle(.roundedBorder)
                                 }
 
-                                if editor.draft.kind == .doubaoStreaming {
+                                if editor.draft.kind == .localSenseVoice {
+                                    labeledRow("识别语言") {
+                                        Picker("", selection: $editor.draft.localLanguage) {
+                                            ForEach(LocalASRLanguage.allCases) { lang in
+                                                Text(lang.displayName).tag(lang.rawValue)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                    }
+                                } else if editor.draft.kind == .doubaoStreaming {
                                     labeledRow("鉴权模式") {
                                         Picker("", selection: $editor.draft.doubaoAuthMode) {
                                             ForEach(DoubaoAuthMode.allCases) { mode in
@@ -581,12 +603,21 @@ public struct ASRProfileEditorSheet: View {
 
             HStack {
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(editor.draft.hasValidCredentials ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(editor.draft.hasValidCredentials ? "凭据已填写" : "请填写 API 凭据后再保存")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if editor.draft.kind == .localSenseVoice {
+                        Circle()
+                            .fill(localASR.installState.isReady ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(localFooterStatusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Circle()
+                            .fill(editor.draft.hasValidCredentials ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(editor.draft.hasValidCredentials ? "凭据已填写" : "请填写 API 凭据后再保存")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button("取消") { onCancel() }
@@ -596,9 +627,14 @@ public struct ASRProfileEditorSheet: View {
                     trimmed.vendor = editor.selectedVendor
                     trimmed.name = trimmed.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.name.isEmpty {
-                        trimmed.name = trimmed.kind == .doubaoStreaming
-                            ? "豆包流式 2.0"
-                            : (trimmed.model.isEmpty ? meta.shortBadge : trimmed.model)
+                        switch trimmed.kind {
+                        case .localSenseVoice:
+                            trimmed.name = "SenseVoice Small（本地）"
+                        case .doubaoStreaming:
+                            trimmed.name = "豆包流式 2.0"
+                        default:
+                            trimmed.name = trimmed.model.isEmpty ? meta.shortBadge : trimmed.model
+                        }
                     }
                     onSave(trimmed)
                 }
@@ -609,6 +645,176 @@ public struct ASRProfileEditorSheet: View {
             .padding(.vertical, 11)
         }
         .frame(width: 670, height: 470)
+        .onAppear {
+            localASR.refreshInstallState()
+        }
+    }
+
+    private var localFooterStatusText: String {
+        switch localASR.installState {
+        case .ready:
+            return "本地模型已就绪，免 API 凭据"
+        case .downloading, .verifying:
+            return "正在准备本地模型…"
+        case .notInstalled, .failed:
+            return "请先下载本地模型，或加入队列后在设置中下载"
+        }
+    }
+
+    private var localModelManagementCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("SenseVoice Small (int8)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text("支持中/英/粤/日/韩自动识别与标点 · 下载约 168 MB（含 sherpa-onnx 推理引擎，仅保存在本机）。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            switch localASR.installState {
+            case .notInstalled:
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text("尚未下载到本地")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("下载模型（约 168 MB）") {
+                        localASR.startDownload()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+            case .downloading(let stage, let progress, let received, let total):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(stage)
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Text(formatByteProgress(received: received, total: total))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button("取消") {
+                            localASR.cancelDownload()
+                        }
+                        .controlSize(.small)
+                    }
+                    if let progress {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                    }
+                }
+
+            case .verifying(let stage):
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(stage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+
+            case .ready(let diskBytes):
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 8, height: 8)
+                        Text("已下载就绪（占用 \(ByteCountFormatter.string(fromByteCount: diskBytes, countStyle: .file))）")
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button("删除本地文件") {
+                            editor.testResult = ""
+                            localASR.deleteInstalledFiles()
+                        }
+                        .controlSize(.small)
+                        .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(editor.testing ? "测试中…" : "测试识别") {
+                            runASRTest()
+                        }
+                        .disabled(editor.testing)
+                        .controlSize(.small)
+
+                        if !editor.testResult.isEmpty {
+                            let isOK = editor.testResult.hasPrefix("成功")
+                            HStack(spacing: 4) {
+                                Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(isOK ? Color.green : Color.orange)
+                                Text(editor.testResult)
+                                    .font(.caption)
+                                    .foregroundStyle(isOK ? .green : .orange)
+                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .help(editor.testResult)
+                        }
+
+                        Spacer()
+                    }
+                }
+
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.orange)
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("重试下载") {
+                            localASR.startDownload()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                AdvancedToggleButton(isExpanded: editor.showAdvanced) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        editor.showAdvanced.toggle()
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private func formatByteProgress(received: Int64, total: Int64?) -> String {
+        let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+        if let total, total > 0 {
+            let sum = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "\(got) / \(sum)"
+        }
+        return got
     }
 
     private func labeledRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {

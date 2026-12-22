@@ -1,6 +1,7 @@
 import Foundation
 
 public enum VendorRegionGroup: String, CaseIterable, Identifiable, Sendable {
+    case local = "本地离线"
     case domestic = "国内主流"
     case global = "海外主流"
     case custom = "自定义"
@@ -116,6 +117,22 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
 
 public enum ProviderCatalog {
     public static let asrVendors: [ASRVendorMeta] = [
+        // 本地离线
+        ASRVendorMeta(
+            vendor: .local,
+            group: .local,
+            title: "本地离线（SenseVoice）",
+            shortBadge: "本地模型",
+            subtitle: "免费离线 · 无需 API Key",
+            sfSymbol: "desktopcomputer",
+            defaultKind: .localSenseVoice,
+            defaultBaseURL: "",
+            hint: "完全在 Mac 本机离线识别，无需 API Key；空闲 5 分钟自动释放内存。",
+            recommendedModels: [
+                PresetModelOption(modelID: LocalASRModelID.senseVoiceSmall, displayName: "SenseVoice Small (int8)", badge: "推荐")
+            ],
+            isRecommended: false
+        ),
         // 国内主流
         ASRVendorMeta(
             vendor: .volcengine,
@@ -454,6 +471,9 @@ public enum ProviderCatalog {
     }
 
     public static func defaultASRProfile(for vendor: ASRVendor) -> ASRProfile {
+        if vendor == .local {
+            return .localSenseVoiceDefault()
+        }
         let meta = meta(for: vendor)
         let firstModel = meta.recommendedModels.first
         return ASRProfile(
