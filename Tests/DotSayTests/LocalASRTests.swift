@@ -21,6 +21,133 @@ struct LocalASRTests {
         }
         #expect(LocalASRAssetSpec.runtimeSpec(for: "arm64") == LocalASRAssetSpec.runtimeArm64)
         #expect(LocalASRAssetSpec.runtimeSpec(for: "x86_64") == LocalASRAssetSpec.runtimeX64)
+
+        for runtimeSpec in [LocalASRAssetSpec.runtimeArm64, LocalASRAssetSpec.runtimeX64] {
+            for requiredFile in LocalASRManager.requiredRuntimeFiles {
+                let hash = runtimeSpec.expectedExtractedSHA256[requiredFile]
+                #expect(hash != nil)
+                #expect(hash?.count == 64)
+                #expect(hash?.allSatisfy { $0.isASCII && $0.isHexDigit } == true)
+            }
+        }
+    }
+
+    @Test func tarVerboseListingValidatorRejectsLinksAndDeviceNodes() throws {
+        try LocalASRManager.validateTarVerboseListing([
+            "drwxr-xr-x  0 runner staff       0 Dec  9 19:50 sherpa-onnx/lib/",
+            "-rwxr-xr-x  0 runner staff 6306464 Dec  9 19:50 sherpa-onnx/lib/libsherpa-onnx-c-api.dylib",
+            "-rw-r--r--  0 runner staff 28775120 Dec  9 19:50 sherpa-onnx/lib/libonnxruntime.dylib"
+        ])
+
+        let dangerousLines = [
+            "lrwxr-xr-x  0 runner staff       0 Dec  9 19:50 evil -> /etc/passwd",
+            "hrwxr-xr-x  0 runner staff       0 Dec  9 19:50 hardlink link to /etc/hosts",
+            "crw-r--r--  0 root   wheel       0 Dec  9 19:50 devnull",
+            "brw-r--r--  0 root   wheel       0 Dec  9 19:50 disk0",
+            "prw-r--r--  0 runner staff       0 Dec  9 19:50 fifo"
+        ]
+        for line in dangerousLines {
+            do {
+                try LocalASRManager.validateTarVerboseListing([line])
+                Issue.record("Expected unsafe tar entry type to be rejected: \(line)")
+            } catch {
+                #expect(error is LocalASRError)
+            }
+        }
+    }
+
+    @Test func modelIDValidationPreventsPathTraversal() {
+        #expect(LocalASRManager.isValidModelID(LocalASRModelID.senseVoiceSmall) == true)
+        #expect(LocalASRManager.isValidModelID("custom-model_v1.2") == true)
+
+        let unsafeIDs = ["", " ", "../escape", "a/b", "a\\b", ".hidden", "..", "bad\0id"]
+        for bad in unsafeIDs {
+            #expect(LocalASRManager.isValidModelID(bad) == false)
+            #expect(LocalASRManager.isModelInstalled(modelID: bad) == false)
+            let resolved = LocalASRManager.modelDirectoryURL(modelID: bad)
+            #expect(resolved.lastPathComponent == LocalASRAssetSpec.senseVoiceFolderName)
+        }
+    }
+
+    @Test func verifyAndStageRuntimeLibrariesEnforcesSHA256PermissionsAndNoSymlinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("DotSayRuntimeVerifyTest-\(UUID().uuidString)", isDirectory: true)
+        let libDir = root.appendingPathComponent("lib", isDirectory: true)
+        let tempRoot = root.appendingPathComponent("stage-root", isDirectory: true)
+        defer { LocalASRManager.removeDirectoryRestoringPermissions(root) }
+
+        try fm.createDirectory(at: libDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+        let ortURL = libDir.appendingPathComponent("libonnxruntime.dylib")
+        let apiURL = libDir.appendingPathComponent("libsherpa-onnx-c-api.dylib")
+        try Data("fake-ort-bytes".utf8).write(to: ortURL)
+        try Data("fake-api-bytes".utf8).write(to: apiURL)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: ortURL.path)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: apiURL.path)
+
+        let ortHash = try AppUpdater.computeSHA256(of: ortURL)
+        let apiHash = try AppUpdater.computeSHA256(of: apiURL)
+        let expected = [
+            "libonnxruntime.dylib": ortHash,
+            "libsherpa-onnx-c-api.dylib": apiHash
+        ]
+
+        // 1. Valid files with matching hashes succeed and stage with 0500 permissions
+        let staged = try LocalASRManager.verifyAndStageRuntimeLibraries(
+            from: libDir,
+            expectedSHA256ByFile: expected,
+            temporaryRoot: tempRoot
+        )
+        let stagedOrt = staged.appendingPathComponent("libonnxruntime.dylib")
+        let stagedAttrs = try fm.attributesOfItem(atPath: stagedOrt.path)
+        #expect((stagedAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o500)
+        #expect(try AppUpdater.computeSHA256(of: stagedOrt) == ortHash)
+
+        // 2. Tampered file fails with checksumMismatch
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ortURL.path)
+        try Data("tampered-ort".utf8).write(to: ortURL)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: ortURL.path)
+        #expect(throws: LocalASRError.checksumMismatch("libonnxruntime.dylib")) {
+            _ = try LocalASRManager.verifyAndStageRuntimeLibraries(
+                from: libDir,
+                expectedSHA256ByFile: expected,
+                temporaryRoot: tempRoot
+            )
+        }
+
+        // 3. Symlinked dylib is rejected via O_NOFOLLOW
+        let externalFile = root.appendingPathComponent("external.dylib")
+        try Data("fake-ort-bytes".utf8).write(to: externalFile)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ortURL.path)
+        try fm.removeItem(at: ortURL)
+        try fm.createSymbolicLink(at: ortURL, withDestinationURL: externalFile)
+        do {
+            _ = try LocalASRManager.verifyAndStageRuntimeLibraries(
+                from: libDir,
+                expectedSHA256ByFile: expected,
+                temporaryRoot: tempRoot
+            )
+            Issue.record("Expected symlinked runtime dylib to be rejected")
+        } catch LocalASRError.libraryLoadFailed {
+            // Expected
+        }
+
+        // 4. World-writable dylib is rejected
+        try fm.removeItem(at: ortURL)
+        try Data("fake-ort-bytes".utf8).write(to: ortURL)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: ortURL.path)
+        do {
+            _ = try LocalASRManager.verifyAndStageRuntimeLibraries(
+                from: libDir,
+                expectedSHA256ByFile: expected,
+                temporaryRoot: tempRoot
+            )
+            Issue.record("Expected world-writable runtime dylib to be rejected")
+        } catch LocalASRError.libraryLoadFailed {
+            // Expected
+        }
     }
 
     @Test func tarEntryValidatorAllowsSafeRelativePathsAndRejectsTraversal() throws {

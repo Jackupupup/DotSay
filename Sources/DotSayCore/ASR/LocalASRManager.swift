@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 public enum LocalASRModelID {
@@ -48,19 +50,22 @@ public struct LocalASRAssetSpec: Equatable, Sendable {
     public let downloadURL: URL
     public let expectedSizeBytes: Int64
     public let expectedSHA256: String
+    public let expectedExtractedSHA256: [String: String]
 
     public init(
         id: String,
         fileName: String,
         downloadURL: URL,
         expectedSizeBytes: Int64,
-        expectedSHA256: String
+        expectedSHA256: String,
+        expectedExtractedSHA256: [String: String] = [:]
     ) {
         self.id = id
         self.fileName = fileName
         self.downloadURL = downloadURL
         self.expectedSizeBytes = expectedSizeBytes
         self.expectedSHA256 = expectedSHA256
+        self.expectedExtractedSHA256 = expectedExtractedSHA256
     }
 
     public static let runtimeVersion = "v2.0.4"
@@ -71,7 +76,11 @@ public struct LocalASRAssetSpec: Equatable, Sendable {
         fileName: "sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib.tar.bz2",
         downloadURL: URL(string: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts-lib.tar.bz2")!,
         expectedSizeBytes: 9_360_453,
-        expectedSHA256: "2862e2cbd00c5a94e1a939b48f56b9d15f3a7361535e63deb92937d1928539b5"
+        expectedSHA256: "2862e2cbd00c5a94e1a939b48f56b9d15f3a7361535e63deb92937d1928539b5",
+        expectedExtractedSHA256: [
+            "libonnxruntime.dylib": "3567d114f7299d559993e536d605a6f46d7bc9d2542004accc80ee9bf5457f0b",
+            "libsherpa-onnx-c-api.dylib": "5c25bff7285fecacdbbb0a6b7be4e9eb3240b9e234adf9f00c34823992f88505"
+        ]
     )
 
     public static let runtimeX64 = LocalASRAssetSpec(
@@ -79,7 +88,11 @@ public struct LocalASRAssetSpec: Equatable, Sendable {
         fileName: "sherpa-onnx-v2.0.4-osx-x64-shared-no-tts-lib.tar.bz2",
         downloadURL: URL(string: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-x64-shared-no-tts-lib.tar.bz2")!,
         expectedSizeBytes: 10_712_221,
-        expectedSHA256: "103ce1db60b4e30a4b2c52a9c852f8fb3c3376ebe808eff69f6063cd2bc377a4"
+        expectedSHA256: "103ce1db60b4e30a4b2c52a9c852f8fb3c3376ebe808eff69f6063cd2bc377a4",
+        expectedExtractedSHA256: [
+            "libonnxruntime.dylib": "2bf27180c09e6fd3f407c9ab25205ebf1ff95f2d53bfa35e35409b5849e0ac70",
+            "libsherpa-onnx-c-api.dylib": "fec8be17be24da436cf0d0d95554f79218462fc642de9808ef7246449828017c"
+        ]
     )
 
     public static let senseVoiceModelSpec = LocalASRAssetSpec(
@@ -232,13 +245,39 @@ public final class LocalASRManager: ObservableObject {
             .appendingPathComponent("lib", isDirectory: true)
     }
 
+    nonisolated public static func isValidModelID(_ modelID: String) -> Bool {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 128,
+              trimmed == modelID,
+              !trimmed.hasPrefix("."),
+              !trimmed.contains(".."),
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("\0") else {
+            return false
+        }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 48 && v <= 57)     // 0-9
+                || (v >= 65 && v <= 90)     // A-Z
+                || (v >= 97 && v <= 122)    // a-z
+                || v == 45 || v == 46 || v == 95 // - . _
+        }
+    }
+
     nonisolated public static func modelDirectoryURL(
         modelID: String = LocalASRModelID.senseVoiceSmall,
         baseDirectory: URL = defaultBaseDirectoryURL
     ) -> URL {
-        let folderName = (modelID == LocalASRModelID.senseVoiceSmall)
-            ? LocalASRAssetSpec.senseVoiceFolderName
-            : modelID
+        let folderName: String
+        if modelID == LocalASRModelID.senseVoiceSmall {
+            folderName = LocalASRAssetSpec.senseVoiceFolderName
+        } else if isValidModelID(modelID) {
+            folderName = modelID
+        } else {
+            folderName = LocalASRAssetSpec.senseVoiceFolderName
+        }
         return baseDirectory
             .appendingPathComponent("models", isDirectory: true)
             .appendingPathComponent(folderName, isDirectory: true)
@@ -256,6 +295,7 @@ public final class LocalASRManager: ObservableObject {
         modelID: String = LocalASRModelID.senseVoiceSmall,
         baseDirectory: URL = defaultBaseDirectoryURL
     ) -> Bool {
+        guard isValidModelID(modelID) else { return false }
         let modelDir = modelDirectoryURL(modelID: modelID, baseDirectory: baseDirectory)
         return requiredModelFiles.allSatisfy { fileExistsAndNonEmpty(modelDir.appendingPathComponent($0)) }
     }
@@ -319,6 +359,192 @@ public final class LocalASRManager: ObservableObject {
                 throw LocalASRError.unsafeArchiveEntry(entry)
             }
         }
+    }
+
+    /// Validates `tar -tvjf` output lines so archives containing symlinks (`l`),
+    /// hardlinks (`h`), device nodes (`c`/`b`), or FIFOs (`p`) are rejected before extraction.
+    nonisolated public static func validateTarVerboseListing(_ lines: [String]) throws {
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            guard let firstChar = line.first, firstChar == "-" || firstChar == "d" else {
+                throw LocalASRError.unsafeArchiveEntry(line)
+            }
+        }
+    }
+
+    nonisolated private static let verifiedRuntimePrefix = "DotSayVerifiedRuntime-"
+    nonisolated private static let maxRuntimeDylibBytes: Int64 = 128 * 1024 * 1024
+
+    /// Verifies each required sherpa-onnx runtime dylib via `O_NOFOLLOW`, ownership/mode checks,
+    /// and pinned SHA-256 while streaming the verified bytes into a fresh `0700` private temporary
+    /// directory (`0500` files) so `dlopen` never loads an unverified or symlinked library.
+    nonisolated public static func verifyAndStageRuntimeLibraries(
+        from runtimeLibDir: URL,
+        expectedSHA256ByFile: [String: String] = LocalASRAssetSpec.runtimeSpec().expectedExtractedSHA256,
+        temporaryRoot: URL = FileManager.default.temporaryDirectory
+    ) throws -> URL {
+        cleanupStaleVerifiedRuntimeDirectories(in: temporaryRoot)
+
+        let expectedUID = getuid()
+        var dirStat = stat()
+        guard lstat(runtimeLibDir.path, &dirStat) == 0 else {
+            throw LocalASRError.notInstalled
+        }
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw LocalASRError.libraryLoadFailed("推理引擎目录不是常规目录（拒绝符号链接）")
+        }
+        guard dirStat.st_uid == expectedUID, (dirStat.st_mode & 0o022) == 0 else {
+            throw LocalASRError.libraryLoadFailed("推理引擎目录权限不安全")
+        }
+
+        let fm = FileManager.default
+        let stagingDir = temporaryRoot.appendingPathComponent(
+            "\(verifiedRuntimePrefix)\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true, attributes: [
+            .posixPermissions: 0o700
+        ])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stagingDir.path)
+
+        do {
+            for fileName in requiredRuntimeFiles {
+                guard let expectedHash = expectedSHA256ByFile[fileName]?.lowercased(),
+                      expectedHash.count == 64 else {
+                    throw LocalASRError.libraryLoadFailed("缺少 \(fileName) 的固定校验摘要")
+                }
+
+                let srcPath = runtimeLibDir.appendingPathComponent(fileName, isDirectory: false).path
+                let dstPath = stagingDir.appendingPathComponent(fileName, isDirectory: false).path
+
+                let srcFD = open(srcPath, O_RDONLY | O_NOFOLLOW)
+                guard srcFD >= 0 else {
+                    throw LocalASRError.libraryLoadFailed("无法安全打开 \(fileName)")
+                }
+                defer { close(srcFD) }
+
+                var fileStat = stat()
+                guard fstat(srcFD, &fileStat) == 0,
+                      (fileStat.st_mode & S_IFMT) == S_IFREG,
+                      fileStat.st_uid == expectedUID,
+                      (fileStat.st_mode & 0o022) == 0,
+                      fileStat.st_size > 0,
+                      fileStat.st_size <= maxRuntimeDylibBytes else {
+                    throw LocalASRError.libraryLoadFailed("\(fileName) 文件类型、归属或权限校验失败")
+                }
+
+                let dstFD = open(dstPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o500)
+                guard dstFD >= 0 else {
+                    throw LocalASRError.libraryLoadFailed("无法创建校验暂存文件 \(fileName)")
+                }
+
+                var hasher = SHA256()
+                let bufferSize = 256 * 1024
+                var buffer = [UInt8](repeating: 0, count: bufferSize)
+                var totalRead: Int64 = 0
+                var copyError: Error?
+
+                readLoop: while true {
+                    let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
+                        guard let base = rawBuf.baseAddress else { return -1 }
+                        while true {
+                            let n = read(srcFD, base, bufferSize)
+                            if n < 0 && errno == EINTR { continue }
+                            return n
+                        }
+                    }
+                    if bytesRead < 0 {
+                        copyError = LocalASRError.libraryLoadFailed("读取 \(fileName) 失败")
+                        break readLoop
+                    }
+                    if bytesRead == 0 {
+                        break readLoop
+                    }
+                    totalRead += Int64(bytesRead)
+                    if totalRead > maxRuntimeDylibBytes {
+                        copyError = LocalASRError.libraryLoadFailed("\(fileName) 体积超出允许上限")
+                        break readLoop
+                    }
+
+                    buffer.withUnsafeBytes { rawBuf in
+                        let slice = UnsafeRawBufferPointer(start: rawBuf.baseAddress, count: bytesRead)
+                        hasher.update(bufferPointer: slice)
+                    }
+
+                    var written = 0
+                    while written < bytesRead {
+                        let w = buffer.withUnsafeBytes { rawBuf -> Int in
+                            guard let base = rawBuf.baseAddress else { return -1 }
+                            while true {
+                                let n = write(dstFD, base.advanced(by: written), bytesRead - written)
+                                if n < 0 && errno == EINTR { continue }
+                                return n
+                            }
+                        }
+                        if w <= 0 {
+                            copyError = LocalASRError.libraryLoadFailed("写入校验暂存文件 \(fileName) 失败")
+                            break readLoop
+                        }
+                        written += w
+                    }
+                }
+
+                _ = fchmod(dstFD, 0o500)
+                close(dstFD)
+
+                if let copyError {
+                    throw copyError
+                }
+
+                let actualHash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                guard actualHash == expectedHash else {
+                    throw LocalASRError.checksumMismatch(fileName)
+                }
+            }
+            return stagingDir
+        } catch {
+            removeDirectoryRestoringPermissions(stagingDir)
+            throw error
+        }
+    }
+
+    nonisolated private static func cleanupStaleVerifiedRuntimeDirectories(in temporaryRoot: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: temporaryRoot,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(verifiedRuntimePrefix) else { continue }
+            let rest = name.dropFirst(verifiedRuntimePrefix.count)
+            guard let dashIdx = rest.firstIndex(of: "-"),
+                  let pid = pid_t(rest[..<dashIdx]),
+                  pid > 0,
+                  pid != currentPID else {
+                continue
+            }
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                removeDirectoryRestoringPermissions(entry)
+            }
+        }
+    }
+
+    nonisolated internal static func removeDirectoryRestoringPermissions(_ dir: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else { return }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: nil) {
+            for case let item as URL in enumerator {
+                try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.path)
+            }
+        }
+        try? fm.removeItem(at: dir)
     }
 
     public func refreshInstallState() {
@@ -420,6 +646,7 @@ public final class LocalASRManager: ObservableObject {
                     self.installState = .verifying(stage: extractLabel)
 
                     let isRuntime = job.isRuntime
+                    let expectedExtracted = job.spec.expectedExtractedSHA256
                     let jobDir = stagingDir.appendingPathComponent(job.spec.id, isDirectory: true)
                     try await Task.detached(priority: .userInitiated) {
                         if isRuntime {
@@ -428,8 +655,9 @@ public final class LocalASRManager: ObservableObject {
                                 archiveURL: archiveURL,
                                 workDir: jobDir,
                                 requiredFiles: Self.requiredRuntimeFiles,
+                                expectedExtractedSHA256: expectedExtracted,
                                 targetDir: targetDir,
-                                filePermissions: 0o700
+                                filePermissions: 0o500
                             )
                         } else {
                             let targetDir = Self.modelDirectoryURL(
@@ -440,6 +668,7 @@ public final class LocalASRManager: ObservableObject {
                                 archiveURL: archiveURL,
                                 workDir: jobDir,
                                 requiredFiles: Self.requiredModelFiles,
+                                expectedExtractedSHA256: expectedExtracted,
                                 targetDir: targetDir,
                                 filePermissions: 0o600
                             )
@@ -484,11 +713,10 @@ public final class LocalASRManager: ObservableObject {
     public func deleteInstalledFiles() {
         cancelDownload()
         unloadHandler()
-        let fm = FileManager.default
         let runtimeDir = baseDirectoryURL.appendingPathComponent("runtime", isDirectory: true)
         let modelsDir = baseDirectoryURL.appendingPathComponent("models", isDirectory: true)
-        try? fm.removeItem(at: runtimeDir)
-        try? fm.removeItem(at: modelsDir)
+        Self.removeDirectoryRestoringPermissions(runtimeDir)
+        Self.removeDirectoryRestoringPermissions(modelsDir)
         installState = Self.evaluateInstallState(baseDirectory: baseDirectoryURL)
     }
 
@@ -499,8 +727,10 @@ public final class LocalASRManager: ObservableObject {
         completedOffsetBytes: Int64,
         combinedTotalBytes: Int64
     ) async throws -> URL {
+        let maxBytes = spec.expectedSizeBytes + 16 * 1024 * 1024
         let delegate = GitHubDownloadRedirectDelegate(
             destinationURL: destinationURL,
+            maxDownloadBytes: maxBytes,
             onProgress: { [weak self] bytesWritten, totalExpected in
                 Task { @MainActor [weak self] in
                     guard let self = self, self.installState.isBusy else { return }
@@ -571,19 +801,21 @@ public final class LocalASRManager: ObservableObject {
         archiveURL: URL,
         workDir: URL,
         requiredFiles: [String],
+        expectedExtractedSHA256: [String: String] = [:],
         targetDir: URL,
         filePermissions: Int
     ) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: workDir.path) {
-            try fm.removeItem(at: workDir)
+            removeDirectoryRestoringPermissions(workDir)
         }
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true, attributes: [
             .posixPermissions: 0o700
         ])
-        defer { try? fm.removeItem(at: workDir) }
+        defer { removeDirectoryRestoringPermissions(workDir) }
 
         // Step 1: List archive contents and guard against path traversal (tar-slip)
+        // and unsafe entry types (symlinks, hardlinks, device nodes, FIFOs).
         let listResult = try runTar(arguments: ["-tjf", archiveURL.path])
         guard listResult.status == 0 else {
             throw LocalASRError.extractionFailed("无法读取压缩包目录")
@@ -592,6 +824,15 @@ public final class LocalASRManager: ObservableObject {
             .split(whereSeparator: \.isNewline)
             .map(String.init)
         try validateTarEntryPaths(entries)
+
+        let verboseListResult = try runTar(arguments: ["-tvjf", archiveURL.path])
+        guard verboseListResult.status == 0 else {
+            throw LocalASRError.extractionFailed("无法读取压缩包属性列表")
+        }
+        let verboseLines = String(decoding: verboseListResult.stdout, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .map(String.init)
+        try validateTarVerboseListing(verboseLines)
 
         // Step 2: Extract into isolated 0700 staging directory
         let extractResult = try runTar(arguments: ["-xjf", archiveURL.path, "-C", workDir.path])
@@ -622,7 +863,8 @@ public final class LocalASRManager: ObservableObject {
             throw LocalASRError.missingRequiredFiles(missing.joined(separator: "、"))
         }
 
-        // Step 4: Copy into atomic temp sibling directory with strict permissions, then swap in
+        // Step 4: Copy into atomic temp sibling directory with strict permissions,
+        // verify per-file pinned SHA-256 (when provided), then swap in.
         let parentDir = targetDir.deletingLastPathComponent()
         try fm.createDirectory(at: parentDir, withIntermediateDirectories: true, attributes: [
             .posixPermissions: 0o700
@@ -633,12 +875,18 @@ public final class LocalASRManager: ObservableObject {
         try fm.createDirectory(at: tempTargetDir, withIntermediateDirectories: true, attributes: [
             .posixPermissions: 0o700
         ])
-        defer { try? fm.removeItem(at: tempTargetDir) }
+        defer { removeDirectoryRestoringPermissions(tempTargetDir) }
 
         for name in requiredFiles {
             guard let sourceURL = foundFiles[name] else { continue }
             let dstURL = tempTargetDir.appendingPathComponent(name, isDirectory: false)
             try fm.copyItem(at: sourceURL, to: dstURL)
+            if let expectedHash = expectedExtractedSHA256[name] {
+                let actualHash = try AppUpdater.computeSHA256(of: dstURL)
+                guard actualHash == expectedHash else {
+                    throw LocalASRError.checksumMismatch(name)
+                }
+            }
             try fm.setAttributes([.posixPermissions: filePermissions], ofItemAtPath: dstURL.path)
         }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempTargetDir.path)
@@ -648,7 +896,7 @@ public final class LocalASRManager: ObservableObject {
             do {
                 try fm.moveItem(at: targetDir, to: backupURL)
                 try fm.moveItem(at: tempTargetDir, to: targetDir)
-                try? fm.removeItem(at: backupURL)
+                removeDirectoryRestoringPermissions(backupURL)
             } catch {
                 if !fm.fileExists(atPath: targetDir.path) && fm.fileExists(atPath: backupURL.path) {
                     try? fm.moveItem(at: backupURL, to: targetDir)
@@ -674,9 +922,28 @@ public final class LocalASRManager: ObservableObject {
         process.standardError = errPipe
         process.standardInput = FileHandle.nullDevice
         try process.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.wait()
         process.waitUntilExit()
-        return (process.terminationStatus, outData, errData)
+        return (process.terminationStatus, outBox.data, errBox.data)
     }
 }

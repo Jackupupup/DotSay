@@ -127,7 +127,7 @@ public enum ProviderCatalog {
             sfSymbol: "desktopcomputer",
             defaultKind: .localSenseVoice,
             defaultBaseURL: "",
-            hint: "完全在 Mac 本机离线识别，无需 API Key；空闲 5 分钟自动释放内存。",
+            hint: "在 Mac 本机离线识别语音，无需 API Key；空闲 5 分钟自动释放内存。若同时启用了云端备用听写或云端 AI 润色，失败降级或润色时仍会将数据发往对应云端接口。",
             recommendedModels: [
                 PresetModelOption(modelID: LocalASRModelID.senseVoiceSmall, displayName: "SenseVoice Small (int8)", badge: "推荐")
             ],

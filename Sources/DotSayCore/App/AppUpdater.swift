@@ -144,9 +144,11 @@ public struct PendingPostUpdate: Equatable, Sendable {
 
 public enum AppUpdaterError: LocalizedError, Equatable, Sendable {
     case noDownloadableAsset
+    case missingChecksum
     case untrustedDownloadURL
     case httpError(Int)
     case downloadCancelled
+    case downloadTooLarge
     case downloadFailed
     case checksumMismatch
     case extractionFailed(String)
@@ -162,12 +164,16 @@ public enum AppUpdaterError: LocalizedError, Equatable, Sendable {
         switch self {
         case .noDownloadableAsset:
             return "该版本暂未提供可安装的 macOS 更新包，请前往 GitHub 发布页查看"
+        case .missingChecksum:
+            return "远端版本缺少 SHA-256 校验摘要，为确保安全已取消自动安装，请前往 GitHub 发布页手动核验下载"
         case .untrustedDownloadURL:
             return "下载地址安全校验未通过，已取消下载"
         case .httpError(let code):
             return "下载更新失败（HTTP \(code)），请稍后重试"
         case .downloadCancelled:
             return "已取消下载"
+        case .downloadTooLarge:
+            return "下载文件体积超出安全上限，已取消下载"
         case .downloadFailed:
             return "下载更新包失败，请检查网络或代理后重试"
         case .checksumMismatch:
@@ -200,17 +206,22 @@ public final class GitHubDownloadRedirectDelegate: NSObject, URLSessionDownloadD
         "github-releases.githubusercontent.com"
     ]
 
+    public static let defaultMaxDownloadBytes: Int64 = 256 * 1024 * 1024
+
     private let lock = NSLock()
     private let destinationURL: URL
+    private let maxDownloadBytes: Int64
     private let onProgress: @Sendable (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<URL, Error>?
     private var didResume = false
 
     public init(
         destinationURL: URL,
+        maxDownloadBytes: Int64 = GitHubDownloadRedirectDelegate.defaultMaxDownloadBytes,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) {
         self.destinationURL = destinationURL
+        self.maxDownloadBytes = max(1, maxDownloadBytes)
         self.onProgress = onProgress
         super.init()
     }
@@ -273,6 +284,11 @@ public final class GitHubDownloadRedirectDelegate: NSObject, URLSessionDownloadD
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        if totalBytesWritten > maxDownloadBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxDownloadBytes) {
+            resumeOnce(.failure(AppUpdaterError.downloadTooLarge))
+            downloadTask.cancel()
+            return
+        }
         onProgress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
@@ -288,6 +304,14 @@ public final class GitHubDownloadRedirectDelegate: NSObject, URLSessionDownloadD
         }
 
         let fm = FileManager.default
+        if let values = try? location.resourceValues(forKeys: [.fileSizeKey]),
+           let actualSize = values.fileSize,
+           Int64(actualSize) > maxDownloadBytes {
+            try? fm.removeItem(at: location)
+            resumeOnce(.failure(AppUpdaterError.downloadTooLarge))
+            return
+        }
+
         do {
             if fm.fileExists(atPath: destinationURL.path) {
                 try fm.removeItem(at: destinationURL)
@@ -414,6 +438,11 @@ public final class AppUpdater: ObservableObject {
             return
         }
 
+        guard let expectedSHA256 = release.assetSHA256, !expectedSHA256.isEmpty else {
+            installState = .failed(release: release, message: AppUpdaterError.missingChecksum.localizedDescription)
+            return
+        }
+
         guard UpdateChecker.isTrustedReleaseURL(downloadURL),
               GitHubDownloadRedirectDelegate.isAllowedDownloadRedirectURL(downloadURL) else {
             installState = .failed(release: release, message: AppUpdaterError.untrustedDownloadURL.localizedDescription)
@@ -446,7 +475,8 @@ public final class AppUpdater: ObservableObject {
         }
 
         activeStagingDirectory = stagingDir
-        let archiveFileName = release.assetName ?? "update.\(format.rawValue)"
+        // Never trust remote assetName for local filesystem path composition.
+        let archiveFileName = "update.\(format.rawValue)"
         let archiveDestinationURL = stagingDir.appendingPathComponent(archiveFileName, isDirectory: false)
         let expectedTotalBytes = release.assetSizeBytes
 
@@ -476,13 +506,11 @@ public final class AppUpdater: ObservableObject {
                 try Task.checkCancellation()
 
                 self.installState = .verifying(release: release, stageDescription: "正在校验文件完整性…")
-                if let expectedSHA256 = release.assetSHA256 {
-                    let actualSHA256 = try await Task.detached(priority: .userInitiated) {
-                        try Self.computeSHA256(of: downloadedURL)
-                    }.value
-                    guard actualSHA256 == expectedSHA256 else {
-                        throw AppUpdaterError.checksumMismatch
-                    }
+                let actualSHA256 = try await Task.detached(priority: .userInitiated) {
+                    try Self.computeSHA256(of: downloadedURL)
+                }.value
+                guard actualSHA256 == expectedSHA256 else {
+                    throw AppUpdaterError.checksumMismatch
                 }
                 try Task.checkCancellation()
 
@@ -505,6 +533,9 @@ public final class AppUpdater: ObservableObject {
                         current: currentSig,
                         candidate: candidateSig
                     )
+                    // Only strip quarantine AFTER mandatory SHA-256, bundle structure,
+                    // deep codesign, and anti-downgrade compatibility checks all pass.
+                    Self.stripQuarantineAttribute(at: stagedAppURL)
                     return (bundleVersion, compatibility)
                 }.value
                 try Task.checkCancellation()
@@ -616,6 +647,8 @@ public final class AppUpdater: ObservableObject {
         }
     }
 
+    nonisolated public static let maxUpdateArchiveBytes: Int64 = 100 * 1024 * 1024
+
     private func downloadArchive(
         from url: URL,
         to destinationURL: URL,
@@ -624,6 +657,7 @@ public final class AppUpdater: ObservableObject {
     ) async throws -> URL {
         let delegate = GitHubDownloadRedirectDelegate(
             destinationURL: destinationURL,
+            maxDownloadBytes: Self.maxUpdateArchiveBytes,
             onProgress: { [weak self] bytesWritten, totalExpected in
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
@@ -877,13 +911,14 @@ public final class AppUpdater: ObservableObject {
             try fm.moveItem(at: sourceAppURL, to: stagedAppURL)
         }
 
-        // Best-effort removal of quarantine attribute after integrity verification succeeds.
+        return stagedAppURL
+    }
+
+    nonisolated private static func stripQuarantineAttribute(at appURL: URL) {
         _ = try? runProcess(
             executableURL: URL(fileURLWithPath: "/usr/bin/xattr"),
-            arguments: ["-dr", "com.apple.quarantine", stagedAppURL.path]
+            arguments: ["-dr", "com.apple.quarantine", appURL.path]
         )
-
-        return stagedAppURL
     }
 
     nonisolated public static func validateStagedAppBundle(
@@ -892,9 +927,18 @@ public final class AppUpdater: ObservableObject {
         expectedVersion: String
     ) throws -> String? {
         let fm = FileManager.default
+        let appValues = try? stagedAppURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard appValues?.isDirectory == true, appValues?.isSymbolicLink == false else {
+            throw AppUpdaterError.invalidBundle("应用包不是常规目录")
+        }
+
         let infoPlistURL = stagedAppURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Info.plist", isDirectory: false)
+        let plistValues = try? infoPlistURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard plistValues?.isRegularFile == true, plistValues?.isSymbolicLink == false else {
+            throw AppUpdaterError.invalidBundle("Info.plist 缺失或为非常规文件")
+        }
         guard let plistData = try? Data(contentsOf: infoPlistURL),
               let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else {
             throw AppUpdaterError.invalidBundle("缺少或无法读取 Info.plist")
@@ -906,7 +950,11 @@ public final class AppUpdater: ObservableObject {
         }
 
         guard let executableName = plist["CFBundleExecutable"] as? String,
-              !executableName.isEmpty else {
+              !executableName.isEmpty,
+              !executableName.contains("/"),
+              !executableName.contains("\\"),
+              !executableName.contains(".."),
+              !executableName.contains("\0") else {
             throw AppUpdaterError.invalidBundle("缺少可执行文件声明")
         }
 
@@ -914,7 +962,10 @@ public final class AppUpdater: ObservableObject {
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("MacOS", isDirectory: true)
             .appendingPathComponent(executableName, isDirectory: false)
-        guard fm.isExecutableFile(atPath: executableURL.path) else {
+        let execValues = try? executableURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard execValues?.isRegularFile == true,
+              execValues?.isSymbolicLink == false,
+              fm.isExecutableFile(atPath: executableURL.path) else {
             throw AppUpdaterError.invalidBundle("主可执行文件缺失或不可执行")
         }
 
@@ -1089,11 +1140,11 @@ public final class AppUpdater: ObservableObject {
         return nil
     }
 
-    nonisolated private static func locateAppBundle(in directory: URL) -> URL? {
+    nonisolated internal static func locateAppBundle(in directory: URL) -> URL? {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return nil
@@ -1104,8 +1155,8 @@ public final class AppUpdater: ObservableObject {
                   url.pathExtension.lowercased() == "app" else {
                 return false
             }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-            return values?.isDirectory == true
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            return values?.isDirectory == true && values?.isSymbolicLink == false
         }
 
         if let preferred = appBundles.first(where: { $0.lastPathComponent == "DotSay.app" }) {

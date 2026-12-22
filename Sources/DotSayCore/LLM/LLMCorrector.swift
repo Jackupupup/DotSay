@@ -249,14 +249,27 @@ public final class LLMCorrector {
             }
         }
 
-        lines.append("[可能相关的个人常用词（仅语境相符时采用，原词通顺请保留）]")
+        var hintLines: [String] = []
         for hint in dictionaryHints {
-            if hint.matchedAliases.isEmpty {
-                lines.append("- \(hint.word)")
+            let safeWord = ActiveContextReader.sanitizeContextText(hint.word, maxLength: 80)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !safeWord.isEmpty else { continue }
+            let safeAliases = hint.matchedAliases
+                .map { ActiveContextReader.sanitizeContextText($0, maxLength: 80).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if safeAliases.isEmpty {
+                hintLines.append("- \(safeWord)")
             } else {
-                lines.append("- \(hint.word)（常被误听为：\(hint.matchedAliases.joined(separator: "、"))）")
+                hintLines.append("- \(safeWord)（常被误听为：\(safeAliases.joined(separator: "、"))）")
             }
         }
+
+        guard !hintLines.isEmpty else {
+            return context?.formatUserMessage(for: text) ?? text
+        }
+
+        lines.append("[可能相关的个人常用词（仅语境相符时采用，原词通顺请保留）]")
+        lines.append(contentsOf: hintLines)
         lines.append("")
         lines.append("[待校对语音文本]")
         lines.append(text)
@@ -872,10 +885,9 @@ public final class LLMCorrector {
         if allowThinkingFallback || allowTempFallback {
             let fallbackStrategy: LLMThinkingStrategy = allowThinkingFallback ? .none : strategy
             NSLog(
-                "[DotSay] LLM HTTP %d for model '%@' (%@); retrying once with fallback strategy=%@, omitTemp=%d.",
+                "[DotSay] LLM HTTP %d for model '%@'; retrying once with fallback strategy=%@, omitTemp=%d.",
                 initialResult.response.statusCode,
                 config.model,
-                LogSanitizer.redactSecrets(in: String(bodyText.prefix(120))),
                 String(describing: fallbackStrategy),
                 allowTempFallback ? 1 : 0
             )
@@ -951,10 +963,9 @@ public final class LLMCorrector {
         if allowThinkingFallback || allowTempFallback {
             let fallbackStrategy: LLMThinkingStrategy = allowThinkingFallback ? .none : strategy
             NSLog(
-                "[DotSay] Anthropic HTTP %d for model '%@' (%@); retrying once with fallback strategy=%@, omitTemp=%d.",
+                "[DotSay] Anthropic HTTP %d for model '%@'; retrying once with fallback strategy=%@, omitTemp=%d.",
                 initialResult.response.statusCode,
                 config.model,
-                LogSanitizer.redactSecrets(in: String(bodyText.prefix(120))),
                 String(describing: fallbackStrategy),
                 allowTempFallback ? 1 : 0
             )

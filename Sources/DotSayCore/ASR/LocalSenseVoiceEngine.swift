@@ -15,6 +15,7 @@ final class SherpaOnnxDynamicBridge {
 
     // Intentionally retained for process lifetime: dlclose'ing ONNX Runtime C++ statics/thread pools
     // can crash on macOS. Model RAM is freed cleanly via DestroyOfflineRecognizer.
+    private let verifiedStagingDir: URL
     private let ortHandle: UnsafeMutableRawPointer
     private let apiHandle: UnsafeMutableRawPointer
 
@@ -28,19 +29,30 @@ final class SherpaOnnxDynamicBridge {
     let getOfflineStreamResult: GetOfflineStreamResultFn
     let destroyOfflineRecognizerResult: DestroyOfflineRecognizerResultFn
 
-    init(runtimeLibDir: URL) throws {
-        let ortPath = runtimeLibDir.appendingPathComponent("libonnxruntime.dylib").path
-        let apiPath = runtimeLibDir.appendingPathComponent("libsherpa-onnx-c-api.dylib").path
+    init(
+        runtimeLibDir: URL,
+        expectedSHA256ByFile: [String: String] = LocalASRAssetSpec.runtimeSpec().expectedExtractedSHA256
+    ) throws {
+        let verifiedDir = try LocalASRManager.verifyAndStageRuntimeLibraries(
+            from: runtimeLibDir,
+            expectedSHA256ByFile: expectedSHA256ByFile
+        )
+        let ortPath = verifiedDir.appendingPathComponent("libonnxruntime.dylib", isDirectory: false).path
+        let apiPath = verifiedDir.appendingPathComponent("libsherpa-onnx-c-api.dylib", isDirectory: false).path
 
         guard let ort = dlopen(ortPath, RTLD_NOW | RTLD_LOCAL) else {
             let reason = dlerror().map { String(cString: $0) } ?? "unknown error"
+            LocalASRManager.removeDirectoryRestoringPermissions(verifiedDir)
             throw LocalASRError.libraryLoadFailed("libonnxruntime.dylib (\(reason))")
         }
         guard let api = dlopen(apiPath, RTLD_NOW | RTLD_LOCAL) else {
             let reason = dlerror().map { String(cString: $0) } ?? "unknown error"
+            dlclose(ort)
+            LocalASRManager.removeDirectoryRestoringPermissions(verifiedDir)
             throw LocalASRError.libraryLoadFailed("libsherpa-onnx-c-api.dylib (\(reason))")
         }
 
+        self.verifiedStagingDir = verifiedDir
         self.ortHandle = ort
         self.apiHandle = api
 

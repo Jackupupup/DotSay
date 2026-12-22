@@ -262,9 +262,50 @@ public struct SettingsView: View {
 
     // MARK: - Home Tab: Priority-ordered Models
 
+    private var localOfflineCloudOverlapNotice: String? {
+        let readyASR = store.config.asrProfiles.filter { $0.enabled && $0.hasValidCredentials }
+        guard readyASR.first?.kind == .localSenseVoice else { return nil }
+        let hasCloudBackupASR = readyASR.dropFirst().contains { $0.kind != .localSenseVoice }
+        let hasCloudLLM = store.config.llmPipeline.enabled
+            && store.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
+        switch (hasCloudBackupASR, hasCloudLLM) {
+        case (true, true):
+            return "当前主听写为本地离线，但同时启用了云端备用听写与云端 AI 润色：本地识别失败时音频会降级发往云端备用模型，且转写文本会发往云端 AI 润色。如需 100% 离线，请关闭云端模型与 AI 处理。"
+        case (true, false):
+            return "当前主听写为本地离线，但队列中仍启用了云端备用听写：本地识别失败或未识别出内容时，音频会自动顺延发往云端备用模型。如需 100% 离线，请关闭云端备用模型。"
+        case (false, true):
+            return "当前语音识别在本地离线完成，但已开启云端 AI 处理：转写文本及命中的少量个人词典候选词会发往云端 AI 润色。如需 100% 离线，请关闭下方「AI 处理模型」。"
+        case (false, false):
+            return nil
+        }
+    }
+
     private var modelsTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let notice = localOfflineCloudOverlapNotice {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.orange)
+                            .padding(.top, 1)
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.orange.opacity(0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.orange.opacity(0.24), lineWidth: 1)
+                    )
+                }
                 asrSection
                 Divider()
                 llmSection
@@ -1367,7 +1408,7 @@ public struct SettingsView: View {
                 .controlSize(.small)
                 .disabled(true)
         case .idle, .failed:
-            if release.downloadURL != nil, release.assetFormat != nil {
+            if release.supportsInAppInstall {
                 Button {
                     onStartInAppUpdate(release)
                 } label: {

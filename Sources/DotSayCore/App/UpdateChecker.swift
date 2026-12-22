@@ -53,6 +53,12 @@ public struct AppReleaseInfo: Equatable, Sendable {
         return nil
     }
 
+    /// True only when the release provides a trusted download URL, supported archive format,
+    /// and a valid SHA-256 digest required for verified in-app installation.
+    public var supportsInAppInstall: Bool {
+        downloadURL != nil && assetFormat != nil && assetSHA256 != nil
+    }
+
     public var formattedAssetSize: String? {
         guard let bytes = assetSizeBytes, bytes > 0 else { return nil }
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -422,12 +428,27 @@ public final class UpdateChecker: ObservableObject {
         return hex
     }
 
+    nonisolated public static func isSafeAssetName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed == name,
+              !trimmed.hasPrefix("."),
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains(".."),
+              !trimmed.contains("\0") else {
+            return false
+        }
+        return true
+    }
+
     nonisolated private static func selectPreferredAsset(from assets: [GitHubReleasePayload.Asset]) -> GitHubReleasePayload.Asset? {
-        let dmgAssets = assets.filter { $0.name.lowercased().hasSuffix(".dmg") }
+        let safeAssets = assets.filter { isSafeAssetName($0.name) }
+        let dmgAssets = safeAssets.filter { $0.name.lowercased().hasSuffix(".dmg") }
         if let preferredDMG = selectPreferredArchive(from: dmgAssets) {
             return preferredDMG
         }
-        let zipAssets = assets.filter { $0.name.lowercased().hasSuffix(".zip") }
+        let zipAssets = safeAssets.filter { $0.name.lowercased().hasSuffix(".zip") }
         return selectPreferredArchive(from: zipAssets)
     }
 

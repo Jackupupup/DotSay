@@ -543,7 +543,7 @@ public struct OnboardingView: View {
         switch state {
         case .ready:
             return enabledInConfig
-                ? "本地离线模型已就绪（SenseVoice Small），无需 API Key"
+                ? "本地离线模型已就绪（SenseVoice Small）；若同时启用云端备用或 AI 润色，仍会使用对应云端接口"
                 : "本地模型已下载，点击「立即启用」即可离线听写"
         case .notInstalled:
             return "免费离线 · 支持中英混排与标点（需下载约 168 MB）"

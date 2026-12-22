@@ -476,7 +476,7 @@ private struct UpdateWindowView: View {
                     appUpdater.discardPreparedUpdate()
                     onClose()
                 }
-                if let release, release.downloadURL != nil, release.assetFormat != nil {
+                if let release, release.supportsInAppInstall {
                     Button("重试") {
                         appUpdater.startUpdate(for: release)
                     }
@@ -515,7 +515,7 @@ private struct UpdateWindowView: View {
                 Button("稍后") {
                     onClose()
                 }
-                if release.downloadURL != nil, release.assetFormat != nil {
+                if release.supportsInAppInstall {
                     Button("立即更新") {
                         appUpdater.startUpdate(for: release)
                     }

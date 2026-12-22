@@ -386,4 +386,56 @@ struct AppUpdaterTests {
         #expect(script.contains("open \"$TARGET_APP\" || open -n \"$TARGET_APP\""))
         #expect(!script.contains("/Applications/DotSay.app"))
     }
+
+    @MainActor
+    @Test func startUpdateRejectsReleaseWithoutSHA256Digest() {
+        let releaseWithoutDigest = AppReleaseInfo(
+            version: "0.1.5",
+            tagName: "v0.1.5",
+            title: "DotSay v0.1.5",
+            releaseNotes: "",
+            releasePageURL: URL(string: "https://github.com/Jackupupup/DotSay/releases/tag/v0.1.5")!,
+            downloadURL: URL(string: "https://github.com/Jackupupup/DotSay/releases/download/v0.1.5/DotSay-0.1.5-macOS-Universal.dmg")!,
+            assetName: "DotSay-0.1.5-macOS-Universal.dmg",
+            assetSizeBytes: 3_500_000,
+            assetSHA256: nil,
+            publishedAt: nil
+        )
+        #expect(releaseWithoutDigest.supportsInAppInstall == false)
+
+        let updater = AppUpdater(
+            currentBundleURLProvider: { URL(fileURLWithPath: "/Applications/DotSay.app") },
+            currentVersionProvider: { "0.1.4" }
+        )
+        updater.startUpdate(for: releaseWithoutDigest)
+        guard case .failed(_, let message) = updater.installState else {
+            Issue.record("Expected .failed state when assetSHA256 is nil, got \(updater.installState)")
+            return
+        }
+        #expect(message == AppUpdaterError.missingChecksum.localizedDescription)
+    }
+
+    @Test func unsafeAssetNamesAndSymlinkedAppBundlesAreRejected() throws {
+        #expect(UpdateChecker.isSafeAssetName("DotSay-0.1.5-macOS-Universal.dmg") == true)
+        #expect(UpdateChecker.isSafeAssetName("../evil.dmg") == false)
+        #expect(UpdateChecker.isSafeAssetName("sub/DotSay.dmg") == false)
+        #expect(UpdateChecker.isSafeAssetName(".hidden.dmg") == false)
+        #expect(UpdateChecker.isSafeAssetName("bad\0name.dmg") == false)
+
+        let fm = FileManager.default
+        let rootDir = fm.temporaryDirectory
+            .appendingPathComponent("DotSaySymlinkBundleTest-\(UUID().uuidString)", isDirectory: true)
+        let realDir = rootDir.appendingPathComponent("real-target", isDirectory: true)
+        let scanDir = rootDir.appendingPathComponent("scan", isDirectory: true)
+        defer { try? fm.removeItem(at: rootDir) }
+
+        try fm.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: scanDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: scanDir.appendingPathComponent("DotSay.app"),
+            withDestinationURL: realDir
+        )
+
+        #expect(AppUpdater.locateAppBundle(in: scanDir) == nil)
+    }
 }

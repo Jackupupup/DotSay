@@ -23,7 +23,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
 
 - **Ultra-minimal & quiet**: No Dock icon, no cluttered dashboard. It sits quietly in your menu bar until you speak.
 - **Featherweight & native**: Built natively for macOS — just a few megabytes in size with minimal memory footprint.
-- **100% Cloud, Bring Your Own Key**: No huge downloads, no heavy CPU load, no spinning fans. Connect your own API keys directly to the providers you trust.
+- **Local Offline + Bring Your Own Key**: Download the optional lightweight local model (SenseVoice Small, free & offline, no API key required) on demand, or connect directly to your own trusted cloud APIs for higher accuracy with minimal local load.
 - **Privacy-first**: Zero microphone usage when idle. No accounts, no tracking — your settings and history stay strictly on your Mac.
 
 ---
@@ -34,12 +34,12 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
   Supports any custom keyboard shortcut or mouse button, with both hold-to-talk and tap-to-toggle modes.
 - **Multi-Provider Priority & Auto-Fallback**
   Drag to reorder providers; DotSay automatically switches to a backup provider if the primary one fails or times out.
-  - **Speech Recognition**: Built-in presets for Volcengine Doubao, Alibaba Bailian, DeepSeek, SiliconFlow, OpenAI, Groq, plus Custom OpenAI-compatible endpoints.
+  - **Speech Recognition**: Optional on-demand **local offline model (SenseVoice Small)**, plus built-in presets for Volcengine Doubao, Alibaba Bailian, DeepSeek, SiliconFlow, OpenAI, Groq, and Custom OpenAI-compatible endpoints.
   - **AI Text Polish**: Built-in presets for Alibaba Bailian, Volcengine Ark, DeepSeek, Zhipu GLM, Kimi, SiliconFlow, OpenAI, Google Gemini, Anthropic Claude, xAI Grok, Groq, OpenRouter, plus Custom OpenAI-compatible endpoints.
 - **Minimal Floating Capsule**
   Displays live text and status while you speak; one-click retry or re-transcribe for your last recording from the menu bar; automatically copies to the clipboard when no text field is active (configurable).
 - **Auto-Learn Personal Dictionary**
-  Automatically learns from corrections you type right after dictation (automatically skipping password fields, password managers, terminals, and sensitive windows like `.env`), with one-click undo; word replacement stays strictly local by default, with an optional opt-in toggle in **Settings → Dictionary** to send hotwords to Volcengine Doubao ASR.
+  Automatically learns from corrections you type right after dictation (automatically skipping password fields, password managers, terminals, and sensitive windows like `.env`), with one-click undo; literal replacements run strictly locally, and when AI polish is enabled, up to 5 sentence-matched candidate hints are attached on demand to that LLM request (never dumping your full dictionary or uploading cloud ASR hotwords).
 - **Thoughtful Everyday Polish**
   - Searchable local history with original-vs-polished diff view and one-click copy.
   - Subtle built-in start/stop sound cues with toggle and volume control.
@@ -61,13 +61,18 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
    - **Microphone** — on-demand voice capture only
    - **Input Monitoring** — global keyboard & mouse triggers
    - **Accessibility** — pasting text and optional post-paste dictionary learning
-5. Open **Settings → Models** and add your own cloud API key(s).
+5. Open **Settings → Models** to download the free local offline model (SenseVoice Small) or add your own cloud API key(s).
 
 ---
 
 ## Data & Privacy
 
-All settings, API keys, and dictation history are stored strictly locally on your Mac (`~/Library/Application Support/DotSay/`, `0600` permissions). Audio and text are sent **only** over TLS (`https://` / `wss://`) to the cloud API endpoints you explicitly configure and enable. Optional Smart Context (active app name and cursor context) and Doubao cloud hotword upload are both **disabled by default**; Smart Context and post-paste auto-learning automatically skip password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
+All settings, API keys, and dictation history are stored strictly locally on your Mac (`~/Library/Application Support/DotSay/`, `0600` permissions).
+
+- **Local Offline Dictation**: Enabling the local SenseVoice Small model downloads ~168 MB of runtime and model files on demand from official `github.com/k2-fsa/sherpa-onnx` releases (verified against pinned SHA-256 checksums on download and every load) and transcribes offline on your Mac. If you also keep a cloud backup ASR or cloud AI polish enabled, failover audio or transcripts will still be sent to those configured cloud endpoints (disable cloud ASR backups and AI polish for 100% offline use).
+- **Cloud APIs & Personal Dictionary**: Audio and text are sent **only** over TLS (`https://` / `wss://`) to cloud endpoints you explicitly configure and enable. Cloud ASR hotword upload is never used; when AI polish is enabled, only up to 5 dictionary hints matched against the current utterance are attached to that LLM request.
+- **Sensitive Context Protection**: Optional Smart Context (active app name and cursor context) is **disabled by default**; Smart Context and post-paste auto-learning automatically skip password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
+- **Automatic Update Checks**: Enabled by default (can be turned off in **Settings → About**), sending at most one cookieless GET request every 24 hours to `https://api.github.com/repos/Jackupupup/DotSay/releases/latest`. In-app updates require a valid remote SHA-256 digest and strict code-signature verification before installation.
 
 ---
 

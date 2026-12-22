@@ -27,10 +27,176 @@ public struct ReplacementResult: Equatable, Sendable {
 }
 
 public enum WordReplacementEngine {
-    public static func isValidRegex(_ pattern: String) -> Bool {
+    public static let maxRegexPatternLength = 256
+    private static let maxRegexQuantifierBound = 100
+    private static let maxRegexGroupDepth = 6
+    private static let maxRegexSegmentLength = 20_000
+    private static let maxRegexMatchesPerSegment = 500
+    private static let maxRegexRulesPerPass = 100
+
+    /// Rejects regex patterns prone to catastrophic backtracking (ReDoS):
+    /// excessive length, deep group nesting, backreferences, huge repetition bounds,
+    /// and nested quantifiers such as `(a+)+` or `([a-z]*)+`.
+    public static func isSafeRegexPattern(_ pattern: String) -> Bool {
         let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, trimmed.count <= maxRegexPatternLength else { return false }
+
+        let chars = Array(trimmed)
+        let count = chars.count
+        var i = 0
+        var inCharClass = false
+
+        struct GroupFrame {
+            var containsQuantifier: Bool = false
+        }
+        var stack: [GroupFrame] = [GroupFrame()]
+
+        func parseBraceQuantifier(at idx: Int) -> (nextIndex: Int, repeatsMultiple: Bool, valid: Bool)? {
+            guard idx < count, chars[idx] == "{" else { return nil }
+            var j = idx + 1
+            var firstDigits = ""
+            while j < count, chars[j].isASCII, chars[j].isNumber {
+                firstDigits.append(chars[j])
+                j += 1
+            }
+            guard !firstDigits.isEmpty, let minVal = Int(firstDigits) else { return nil }
+            if minVal > maxRegexQuantifierBound {
+                return (j, true, false)
+            }
+            if j < count && chars[j] == "}" {
+                return (j + 1, minVal > 1, true)
+            }
+            guard j < count, chars[j] == "," else { return nil }
+            j += 1
+            var secondDigits = ""
+            while j < count, chars[j].isASCII, chars[j].isNumber {
+                secondDigits.append(chars[j])
+                j += 1
+            }
+            guard j < count, chars[j] == "}" else { return nil }
+            if secondDigits.isEmpty {
+                return (j + 1, true, true)
+            }
+            guard let maxVal = Int(secondDigits), maxVal <= maxRegexQuantifierBound else {
+                return (j + 1, true, false)
+            }
+            return (j + 1, maxVal > 1, true)
+        }
+
+        func consumeTrailingQuantifier(startingAt idx: Int) -> (nextIndex: Int, repeatsMultiple: Bool, valid: Bool)? {
+            guard idx < count else { return nil }
+            let c = chars[idx]
+            var nextIdx = idx
+            let repeatsMultiple: Bool
+            if c == "*" || c == "+" {
+                nextIdx = idx + 1
+                repeatsMultiple = true
+            } else if c == "?" {
+                nextIdx = idx + 1
+                repeatsMultiple = false
+            } else if c == "{" {
+                guard let parsed = parseBraceQuantifier(at: idx) else { return nil }
+                if !parsed.valid { return (parsed.nextIndex, true, false) }
+                nextIdx = parsed.nextIndex
+                repeatsMultiple = parsed.repeatsMultiple
+            } else {
+                return nil
+            }
+            if nextIdx < count && (chars[nextIdx] == "?" || chars[nextIdx] == "+") {
+                nextIdx += 1
+            }
+            return (nextIdx, repeatsMultiple, true)
+        }
+
+        while i < count {
+            let c = chars[i]
+            if c == "\\" {
+                if i + 1 < count {
+                    let next = chars[i + 1]
+                    // Backreferences (\1..\9) inside regex can trigger exponential backtracking
+                    if !inCharClass, next >= "1" && next <= "9" {
+                        return false
+                    }
+                    i += 2
+                    continue
+                }
+                i += 1
+                continue
+            }
+
+            if inCharClass {
+                if c == "]" {
+                    inCharClass = false
+                }
+                i += 1
+                continue
+            }
+
+            if c == "[" {
+                inCharClass = true
+                i += 1
+                if i < count && chars[i] == "^" { i += 1 }
+                if i < count && chars[i] == "]" { i += 1 }
+                continue
+            }
+
+            if c == "(" {
+                if stack.count > maxRegexGroupDepth {
+                    return false
+                }
+                stack.append(GroupFrame())
+                i += 1
+                if i < count && chars[i] == "?" {
+                    // Advance past group prefix (?, ?:, ?=, ?!, ?<=, ?<!, ?P<...>, flags)
+                    i += 1
+                    if i < count && (chars[i] == ":" || chars[i] == "=" || chars[i] == "!") {
+                        i += 1
+                    } else if i + 1 < count && chars[i] == "<" && (chars[i + 1] == "=" || chars[i + 1] == "!") {
+                        i += 2
+                    }
+                }
+                continue
+            }
+
+            if c == ")" {
+                guard stack.count > 1 else {
+                    i += 1
+                    continue
+                }
+                let closed = stack.removeLast()
+                i += 1
+                if let quant = consumeTrailingQuantifier(startingAt: i) {
+                    if !quant.valid { return false }
+                    if quant.repeatsMultiple && closed.containsQuantifier {
+                        return false
+                    }
+                    if quant.repeatsMultiple || closed.containsQuantifier {
+                        stack[stack.count - 1].containsQuantifier = true
+                    }
+                    i = quant.nextIndex
+                } else if closed.containsQuantifier {
+                    stack[stack.count - 1].containsQuantifier = true
+                }
+                continue
+            }
+
+            if let quant = consumeTrailingQuantifier(startingAt: i) {
+                if !quant.valid { return false }
+                if quant.repeatsMultiple {
+                    stack[stack.count - 1].containsQuantifier = true
+                }
+                i = quant.nextIndex
+                continue
+            }
+
+            i += 1
+        }
+
         return (try? NSRegularExpression(pattern: trimmed, options: [])) != nil
+    }
+
+    public static func isValidRegex(_ pattern: String) -> Bool {
+        isSafeRegexPattern(pattern)
     }
 
     public static func apply(
@@ -220,9 +386,9 @@ public enum WordReplacementEngine {
         var lockedRanges = mergeRanges(initialLockedRanges)
         var allHits = initialHits
 
-        for rule in regexRules {
+        for rule in regexRules.prefix(maxRegexRulesPerPass) {
             let pattern = rule.source.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !pattern.isEmpty else { continue }
+            guard isSafeRegexPattern(pattern) else { continue }
             let options: NSRegularExpression.Options = rule.caseSensitive ? [] : [.caseInsensitive]
             guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
                 continue
@@ -262,8 +428,21 @@ public enum WordReplacementEngine {
                 }
 
                 let segStr = segment.text
+                guard segStr.count <= maxRegexSegmentLength else {
+                    newText.append(segStr)
+                    newCharCount += segStr.count
+                    continue
+                }
                 let fullNSRange = NSRange(segStr.startIndex..<segStr.endIndex, in: segStr)
-                let matches = regex.matches(in: segStr, options: [], range: fullNSRange)
+                var matches: [NSTextCheckingResult] = []
+                regex.enumerateMatches(in: segStr, options: [], range: fullNSRange) { result, _, stop in
+                    if let result {
+                        matches.append(result)
+                        if matches.count >= maxRegexMatchesPerSegment {
+                            stop.pointee = true
+                        }
+                    }
+                }
                 guard !matches.isEmpty else {
                     newText.append(segStr)
                     newCharCount += segStr.count
