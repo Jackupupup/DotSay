@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Optional environment variables:
-#   APP_VERSION            DMG filename version (default: 0.1.4)
+#   APP_VERSION            DMG filename version (default: 0.1.5)
 #   BUNDLE_ID              Override bundle identifier (default: com.dotsay.app)
 #   DEVELOPER_ID_IDENTITY  Developer ID Application signing identity (alias: SIGN_IDENTITY)
 #   NOTARY_PROFILE         xcrun notarytool keychain profile name for DMG notarization & stapling
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 APP_NAME="DotSay"
-APP_VERSION="${APP_VERSION:-0.1.4}"
+APP_VERSION="${APP_VERSION:-0.1.5}"
 BUNDLE_ID="${BUNDLE_ID:-com.dotsay.app}"
 BUILD_DIR="$PROJECT_DIR/build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
@@ -51,12 +51,12 @@ DotSay 安装与首次打开说明 / First Launch Guide
    - 麦克风 (Microphone)
    - 输入监控 (Input Monitoring)
    - 辅助功能 (Accessibility)
-3. 在设置「模型」页填入你自己的云端 API Key 即可使用。
+3. 在设置「模型」页下载免费本地离线模型（SenseVoice Small），或填入你自己的云端 API Key 即可使用。
 
 [English]
 1. Drag DotSay.app into the Applications folder.
 2. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
-3. Add your own cloud API key(s) in Settings → Models to start dictating.
+3. Download the free local offline model (SenseVoice Small) or add your own cloud API key(s) in Settings → Models to start dictating.
 EOF
 else
     echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."
@@ -77,7 +77,7 @@ DotSay 安装与首次打开说明 / First Launch Guide
    - 麦克风 (Microphone)
    - 输入监控 (Input Monitoring)
    - 辅助功能 (Accessibility)
-4. 在设置「模型」页填入你自己的云端 API Key 即可使用。
+4. 在设置「模型」页下载免费本地离线模型（SenseVoice Small），或填入你自己的云端 API Key 即可使用。
 
 [English]
 1. Drag DotSay.app into the Applications folder.
@@ -86,7 +86,7 @@ DotSay 安装与首次打开说明 / First Launch Guide
        xattr -cr /Applications/DotSay.app
    (Or click "Open Anyway" in System Settings → Privacy & Security.)
 3. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
-4. Add your own cloud API key(s) in Settings → Models to start dictating.
+4. Download the free local offline model (SenseVoice Small) or add your own cloud API key(s) in Settings → Models to start dictating.
 EOF
 fi
 
