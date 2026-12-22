@@ -1280,4 +1280,84 @@ struct DictionaryUpgradeTests {
         #expect(decoded.suppressedAutoLearn[0].source == "老是")
         #expect(decoded.suppressedAutoLearn[0].target == "老师")
     }
+
+    @Test func sessionPairPartitionPreventsDoubleRevertAndDoublePendingIncrement() {
+        let entryID = UUID()
+        let cfg = DictionaryConfig(
+            vocabulary: [VocabularyEntry(id: entryID, word: "DotSay", aliases: ["到say"], autoLearned: true)]
+        )
+        let hit = DictionaryHit(
+            kind: .phonetic,
+            original: "到say",
+            replacement: "DotSay",
+            score: 1.0,
+            entryID: entryID,
+            matchedViaAlias: true
+        )
+
+        let revertPair = (source: "DotSay", target: "到say")
+        let pendingPair = (source: "分支", target: "main")
+        let revertKey = DictionaryAutoLearner.pairKey(source: revertPair.source, target: revertPair.target)
+        let pendingKey = DictionaryAutoLearner.pairKey(source: pendingPair.source, target: pendingPair.target)
+
+        // Commit #1: both pairs are new
+        let p1 = DictionaryAutoLearner.partitionSessionPairs(
+            [revertPair, pendingPair],
+            appliedHits: [hit],
+            config: cfg
+        )
+        #expect(p1.revertPairs.count == 1)
+        #expect(p1.candidatePairs.count == 1)
+
+        // Commit #2 (non-supersede): already processed revert and pending pairs must be skipped
+        let p2 = DictionaryAutoLearner.partitionSessionPairs(
+            [revertPair, pendingPair],
+            appliedHits: [hit],
+            config: cfg,
+            alreadyAppliedRevertKeys: [revertKey],
+            alreadyAppliedCandidateKeys: [pendingKey]
+        )
+        #expect(p2.revertPairs.isEmpty)
+        #expect(p2.candidatePairs.isEmpty)
+
+        // Supersede replay from base (empty alreadyApplied sets): both pairs re-emit cleanly
+        let p3 = DictionaryAutoLearner.partitionSessionPairs(
+            [revertPair, pendingPair],
+            appliedHits: [hit],
+            config: cfg,
+            alreadyAppliedRevertKeys: [],
+            alreadyAppliedCandidateKeys: []
+        )
+        #expect(p3.revertPairs.count == 1)
+        #expect(p3.candidatePairs.count == 1)
+    }
+
+    @Test func dictionaryLearnJudgeRejectsHallucinatedSourceAndAllowsOriginalSubstring() {
+        let candidates = [
+            DictionaryLearnJudgeCandidate(source: "推倒名", target: "推到 main"),
+            DictionaryLearnJudgeCandidate(source: "错词", target: "DotSay")
+        ]
+        let json = """
+        {
+          "items": [
+            {"index": 0, "category": "personal_term", "worth_learning": true, "safe_for_blind_replace": false, "source": "倒名", "target": "main"},
+            {"index": 1, "category": "personal_term", "worth_learning": true, "safe_for_blind_replace": true, "source": "完全不存在的词", "target": "DotSay"}
+          ]
+        }
+        """
+        let judgments = DictionaryLearnJudge.parseResponse(
+            json,
+            candidates: candidates,
+            originalSentence: "然后推倒名并用错词测试",
+            editedSentence: "然后推到 main并用DotSay测试",
+            rawASRText: "然后推倒名并用错词测试"
+        )
+        #expect(judgments?.count == 2)
+        // Index 0: both source ("倒名") and target ("main") are grounded in original/edited sentences
+        #expect(judgments?[0].worthLearning == true)
+        #expect(judgments?[0].normalizedSource == "倒名")
+        #expect(judgments?[0].normalizedTarget == "main")
+        // Index 1: fabricated source missing from originalSentence, rawASRText, and candidate.source -> rejected
+        #expect(judgments?[1].worthLearning == false)
+    }
 }

@@ -613,7 +613,8 @@ public final class LLMCorrector {
         config: LLMConfig,
         strategy: LLMThinkingStrategy,
         omitTemperature: Bool = false,
-        maxTokens: Int? = nil
+        maxTokens: Int? = nil,
+        omitMaxTokens: Bool = false
     ) -> [String: Any] {
         var payload: [String: Any] = [
             "model": config.model.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -623,7 +624,7 @@ public final class LLMCorrector {
             ]
         ]
 
-        if let maxTokens = maxTokens {
+        if let maxTokens = maxTokens, !omitMaxTokens, !isStrictReasoningTempModel(config.model) {
             payload["max_tokens"] = maxTokens
         }
 
@@ -720,6 +721,11 @@ public final class LLMCorrector {
     public static func shouldRetryWithoutTemperature(statusCode: Int, responseBody: String) -> Bool {
         guard statusCode == 400 || statusCode == 422 else { return false }
         return responseBody.lowercased().contains("temperature")
+    }
+
+    public static func shouldRetryWithoutMaxTokens(statusCode: Int, responseBody: String) -> Bool {
+        guard statusCode == 400 || statusCode == 422 else { return false }
+        return responseBody.lowercased().contains("max_tokens")
     }
 
     public static func stripLeadingThinkBlock(from text: String) -> (cleaned: String, hadThinkBlock: Bool) {
@@ -953,15 +959,18 @@ public final class LLMCorrector {
             && Self.shouldRetryWithoutThinkingParams(statusCode: initialResult.response.statusCode, responseBody: bodyText)
         let allowTempFallback = (initialPayload["temperature"] != nil)
             && Self.shouldRetryWithoutTemperature(statusCode: initialResult.response.statusCode, responseBody: bodyText)
+        let allowMaxTokensFallback = (initialPayload["max_tokens"] != nil)
+            && Self.shouldRetryWithoutMaxTokens(statusCode: initialResult.response.statusCode, responseBody: bodyText)
 
-        if allowThinkingFallback || allowTempFallback {
+        if allowThinkingFallback || allowTempFallback || allowMaxTokensFallback {
             let fallbackStrategy: LLMThinkingStrategy = allowThinkingFallback ? .none : strategy
             NSLog(
-                "[DotSay] LLM HTTP %d for model '%@'; retrying once with fallback strategy=%@, omitTemp=%d.",
+                "[DotSay] LLM HTTP %d for model '%@'; retrying once with fallback strategy=%@, omitTemp=%d, omitMaxTokens=%d.",
                 initialResult.response.statusCode,
                 config.model,
                 String(describing: fallbackStrategy),
-                allowTempFallback ? 1 : 0
+                allowTempFallback ? 1 : 0,
+                allowMaxTokensFallback ? 1 : 0
             )
             let retryPayload = Self.buildOpenAICompatiblePayload(
                 text: userMessage,
@@ -969,7 +978,8 @@ public final class LLMCorrector {
                 config: config,
                 strategy: fallbackStrategy,
                 omitTemperature: allowTempFallback,
-                maxTokens: maxTokens
+                maxTokens: maxTokens,
+                omitMaxTokens: allowMaxTokensFallback
             )
             let retryResult = try await executeHTTP(makeRequest(with: retryPayload))
             guard (200...299).contains(retryResult.response.statusCode) else {

@@ -224,6 +224,51 @@ public enum DictionaryAutoLearner {
         }
     }
 
+    public struct SessionPairPartition {
+        public let revertPairs: [(source: String, target: String)]
+        public let candidatePairs: [(source: String, target: String)]
+
+        public init(
+            revertPairs: [(source: String, target: String)],
+            candidatePairs: [(source: String, target: String)]
+        ) {
+            self.revertPairs = revertPairs
+            self.candidatePairs = candidatePairs
+        }
+    }
+
+    /// Splits an observation's pairs into negative-feedback reverts and learning candidates while
+    /// skipping pairs already processed in an earlier commit of the same edit session.
+    public static func partitionSessionPairs(
+        _ pairs: [(source: String, target: String)],
+        appliedHits: [DictionaryHit],
+        config: DictionaryConfig,
+        alreadyAppliedRevertKeys: Set<String> = [],
+        alreadyAppliedCandidateKeys: Set<String> = []
+    ) -> SessionPairPartition {
+        var revertPairs: [(source: String, target: String)] = []
+        var candidatePairs: [(source: String, target: String)] = []
+
+        for pair in pairs {
+            let key = pairKey(source: pair.source, target: pair.target)
+            if matchingRevertHit(
+                source: pair.source,
+                target: pair.target,
+                appliedHits: appliedHits,
+                config: config
+            ) != nil {
+                if !alreadyAppliedRevertKeys.contains(key) {
+                    revertPairs.append(pair)
+                }
+            } else if !alreadyAppliedCandidateKeys.contains(key)
+                && !isSuppressed(source: pair.source, target: pair.target, in: config) {
+                candidatePairs.append(pair)
+            }
+        }
+
+        return SessionPairPartition(revertPairs: revertPairs, candidatePairs: candidatePairs)
+    }
+
     /// Records observed user corrections into `config` with persistent candidate counting.
     /// Phonetic / brand / spelling fixes (and AI-approved personal terms) promote directly into `vocabulary`
     /// (with the wrong form as alias), compounding across exact alias matching, local Pinyin fuzzy matching,

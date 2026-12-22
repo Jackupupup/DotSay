@@ -392,4 +392,86 @@ struct LLMThinkingStrategyTests {
         #expect((recorded.snapshot[1]["output_config"] as? [String: String])?["effort"] == "low")
         #expect(recorded.snapshot[1]["temperature"] == nil)
     }
+
+    @Test func rawPromptOmitsMaxTokensForStrictReasoningModelsAndRetriesWhenRejected() async throws {
+        let gpt5Config = LLMConfig(
+            enabled: true,
+            preset: .openai,
+            baseURL: "https://api.openai.com/v1",
+            apiKey: "dummy-key",
+            model: "gpt-5-mini",
+            thinkingMode: .auto
+        )
+        let gpt5Payload = LLMCorrector.buildOpenAICompatiblePayload(
+            text: "hi",
+            systemPrompt: "p",
+            config: gpt5Config,
+            strategy: .reasoningEffortNone,
+            maxTokens: 240
+        )
+        #expect(gpt5Payload["max_tokens"] == nil)
+
+        var o3Config = gpt5Config
+        o3Config.model = "o3-mini"
+        let o3Payload = LLMCorrector.buildOpenAICompatiblePayload(
+            text: "hi",
+            systemPrompt: "p",
+            config: o3Config,
+            strategy: .reasoningEffortLow,
+            maxTokens: 240
+        )
+        #expect(o3Payload["max_tokens"] == nil)
+
+        var gpt4oConfig = gpt5Config
+        gpt4oConfig.model = "gpt-4o-mini"
+        let gpt4oPayload = LLMCorrector.buildOpenAICompatiblePayload(
+            text: "hi",
+            systemPrompt: "p",
+            config: gpt4oConfig,
+            strategy: .none,
+            maxTokens: 240
+        )
+        #expect(gpt4oPayload["max_tokens"] as? Int == 240)
+
+        #expect(LLMCorrector.shouldRetryWithoutMaxTokens(statusCode: 400, responseBody: #"{"error":"unsupported parameter: max_tokens"}"#) == true)
+        #expect(LLMCorrector.shouldRetryWithoutMaxTokens(statusCode: 422, responseBody: "use max_completion_tokens instead of max_tokens") == true)
+        #expect(LLMCorrector.shouldRetryWithoutMaxTokens(statusCode: 401, responseBody: "max_tokens") == false)
+        #expect(LLMCorrector.shouldRetryWithoutMaxTokens(statusCode: 500, responseBody: "max_tokens") == false)
+        #expect(LLMCorrector.shouldRetryWithoutMaxTokens(statusCode: 400, responseBody: "context length exceeded") == false)
+
+        let host = "mock-\(UUID().uuidString.lowercased()).example.com"
+        defer { HostScopedMockURLProtocol.unregister(host: host) }
+        let recorded = RecordedRequestsBox()
+
+        let session = makeMockSession(host: host) { request in
+            let index = recorded.count
+            recorded.append(readRequestJSON(from: request))
+            if index == 0 {
+                let err = Data(#"{"error":{"message":"unsupported parameter: max_tokens"}}"#.utf8)
+                return (makeHTTPResponse(url: request.url!, statusCode: 400), err)
+            }
+            let ok = Data(#"{"choices":[{"message":{"role":"assistant","content":"{\"items\":[]}"}}]}"#.utf8)
+            return (makeHTTPResponse(url: request.url!, statusCode: 200), ok)
+        }
+
+        let corrector = LLMCorrector(session: session)
+        let profile = LLMProfile(
+            name: "Custom",
+            preset: .custom,
+            baseURL: "https://\(host)/v1",
+            apiKey: "dummy-key",
+            model: "custom-reasoning-model",
+            thinkingMode: .auto
+        )
+        let text = try await corrector.completeRawPrompt(
+            userMessage: "test",
+            systemPrompt: "judge",
+            profile: profile,
+            maxTokens: 240
+        )
+        #expect(text == #"{"items":[]}"#)
+        #expect(recorded.count == 2)
+        #expect(recorded.snapshot[0]["max_tokens"] as? Int == 240)
+        #expect(recorded.snapshot[1]["max_tokens"] == nil)
+    }
 }

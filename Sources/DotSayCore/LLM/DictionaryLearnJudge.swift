@@ -139,6 +139,8 @@ public enum DictionaryLearnJudge {
             return nil
         }
 
+        let origLower = originalSentence.lowercased()
+        let rawLower = rawASRText.lowercased()
         let editedLower = editedSentence.lowercased()
         var seenIndices = Set<Int>()
         var results: [DictionaryLearnJudgment] = []
@@ -173,13 +175,19 @@ public enum DictionaryLearnJudge {
                 let validSourceLength = normSource.count >= 2 || normSource.lowercased() == normTarget.lowercased()
                 let noNewlines = !normSource.contains(where: { $0.isNewline }) && !normTarget.contains(where: { $0.isNewline })
                 let targetInEdited = editedLower.contains(normTarget.lowercased())
+                let candSourceLower = candidate.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normSourceLower = normSource.lowercased()
+                let sourceGrounded = (normSourceLower == candSourceLower)
+                    || origLower.contains(normSourceLower)
+                    || rawLower.contains(normSourceLower)
                 if normSource.isEmpty
                     || normTarget.isEmpty
                     || normSource == normTarget
                     || !validLength
                     || !validSourceLength
                     || !noNewlines
-                    || !targetInEdited {
+                    || !targetInEdited
+                    || !sourceGrounded {
                     worthLearning = false
                 }
             }

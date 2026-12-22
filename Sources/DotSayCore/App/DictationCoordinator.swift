@@ -54,6 +54,7 @@ public final class DictationCoordinator: ObservableObject {
     private var activeLearnBaseDictionary: DictionaryConfig?
     private var activeLearnPostDictionary: DictionaryConfig?
     private var learnJudgeTasks: [UUID: Task<Void, Never>] = [:]
+    private var sessionProcessedKeys: [UUID: (reverts: Set<String>, candidates: Set<String>)] = [:]
     private var cancellables = Set<AnyCancellable>()
 
     private static let tunedHoldThresholdSeconds: TimeInterval = 0.35
@@ -105,6 +106,7 @@ public final class DictationCoordinator: ObservableObject {
             task.cancel()
         }
         learnJudgeTasks.removeAll()
+        sessionProcessedKeys.removeAll()
         cancelActiveSession(playSound: false, showToast: false)
         LocalSenseVoiceEngine.shared.unloadImmediately()
         duckingDelayTask?.cancel()
@@ -853,6 +855,7 @@ public final class DictationCoordinator: ObservableObject {
     private func rollbackLearnedSession(sessionID: UUID) {
         learnJudgeTasks[sessionID]?.cancel()
         learnJudgeTasks.removeValue(forKey: sessionID)
+        sessionProcessedKeys.removeValue(forKey: sessionID)
         guard sessionID == activeLearnSessionID,
               let base = activeLearnBaseDictionary,
               let post = activeLearnPostDictionary,
@@ -870,38 +873,77 @@ public final class DictationCoordinator: ObservableObject {
         }
     }
 
+    private func recordSessionProcessedKeys(
+        sessionID: UUID,
+        keys: Set<String>,
+        isRevert: Bool,
+        resetSession: Bool
+    ) {
+        var entry = resetSession
+            ? (reverts: Set<String>(), candidates: Set<String>())
+            : (sessionProcessedKeys[sessionID] ?? (reverts: Set<String>(), candidates: Set<String>()))
+        if isRevert {
+            entry.reverts.formUnion(keys)
+        } else {
+            entry.candidates.formUnion(keys)
+        }
+        sessionProcessedKeys[sessionID] = entry
+        if sessionProcessedKeys.count > 8 {
+            let activeJudgeIDs = Set(learnJudgeTasks.keys)
+            for key in Array(sessionProcessedKeys.keys)
+            where key != sessionID && key != activeLearnSessionID && !activeJudgeIDs.contains(key) {
+                sessionProcessedKeys.removeValue(forKey: key)
+            }
+        }
+    }
+
     private func recordLearnedObservation(_ observation: PostPasteEditObservationResult) {
         guard !observation.pairs.isEmpty else { return }
 
         let currentDict = configStore.config.dictionary
-        var revertPairs: [(source: String, target: String)] = []
-        var candidatePairs: [(source: String, target: String)] = []
+        let isSameSession = (observation.sessionID == activeLearnSessionID)
+        let canSupersedeSession = observation.supersededPrevious
+            && isSameSession
+            && activeLearnBaseDictionary != nil
+            && activeLearnPostDictionary == currentDict
 
-        for pair in observation.pairs {
-            if DictionaryAutoLearner.matchingRevertHit(
-                source: pair.source,
-                target: pair.target,
-                appliedHits: observation.appliedHits,
-                config: currentDict
-            ) != nil {
-                revertPairs.append(pair)
-            } else if !DictionaryAutoLearner.isSuppressed(source: pair.source, target: pair.target, in: currentDict) {
-                candidatePairs.append(pair)
-            }
-        }
+        let dictForMatching = canSupersedeSession ? (activeLearnBaseDictionary ?? currentDict) : currentDict
+        let priorKeys = canSupersedeSession
+            ? (reverts: Set<String>(), candidates: Set<String>())
+            : (sessionProcessedKeys[observation.sessionID] ?? (reverts: Set<String>(), candidates: Set<String>()))
+
+        let partition = DictionaryAutoLearner.partitionSessionPairs(
+            observation.pairs,
+            appliedHits: observation.appliedHits,
+            config: dictForMatching,
+            alreadyAppliedRevertKeys: priorKeys.reverts,
+            alreadyAppliedCandidateKeys: priorKeys.candidates
+        )
+        let revertPairs = partition.revertPairs
+        let candidatePairs = partition.candidatePairs
 
         // Negative-feedback reverts are applied synchronously so false-positive self-healing is immediate.
         if !revertPairs.isEmpty {
+            let revertKeys = Set(revertPairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
             applyLearnedPairs(
                 observation: observation,
                 pairs: revertPairs,
                 aiApprovedImmediateKeys: [],
                 contextOnlyAliasKeys: [],
-                allowSupersede: false
+                allowSupersede: canSupersedeSession,
+                isRevertBatch: true,
+                trackedKeys: revertKeys
             )
         }
 
         guard !candidatePairs.isEmpty else { return }
+
+        let candidateAllowSupersede = canSupersedeSession && revertPairs.isEmpty
+        let rawCandidateKeys = Set(candidatePairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
+        let newRawKeys = Set(observation.newlyCommittedPairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
+        let fallbackDisplayKeys: Set<String>? = candidateAllowSupersede
+            ? Set(observation.newlyCommittedPairs.map { "\($0.source.lowercased())\u{1F}\($0.target)" })
+            : nil
 
         let llmPipeline = configStore.config.llmPipeline
         let hasActiveCloudLLM = llmPipeline.enabled
@@ -929,6 +971,12 @@ public final class DictationCoordinator: ObservableObject {
                 guard self.configStore.config.dictionary.autoLearnEnabled else { return }
 
                 if let judgments = judgments {
+                    self.recordSessionProcessedKeys(
+                        sessionID: sessionID,
+                        keys: rawCandidateKeys,
+                        isRevert: false,
+                        resetSession: false
+                    )
                     let approved = judgments.filter { $0.worthLearning && $0.category == .personalTerm }
                     guard !approved.isEmpty else {
                         return
@@ -936,21 +984,32 @@ public final class DictationCoordinator: ObservableObject {
                     var approvedPairs: [(source: String, target: String)] = []
                     var approvedKeys = Set<String>()
                     var contextOnlyKeys = Set<String>()
+                    var displayKeys = Set<String>()
                     for item in approved {
                         let s = item.normalizedSource
                         let t = item.normalizedTarget
+                        let normKey = DictionaryAutoLearner.pairKey(source: s, target: t)
+                        let rawKey = DictionaryAutoLearner.pairKey(source: item.source, target: item.target)
                         approvedPairs.append((source: s, target: t))
-                        approvedKeys.insert(DictionaryAutoLearner.pairKey(source: s, target: t))
+                        approvedKeys.insert(normKey)
+                        if newRawKeys.contains(rawKey) {
+                            displayKeys.insert("\(s.lowercased())\u{1F}\(t)")
+                        }
                         if !item.safeForBlindReplace {
                             contextOnlyKeys.insert(s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
                         }
                     }
+                    let allTrackedKeys = rawCandidateKeys.union(approvedKeys)
+                    let displayFilterKeys: Set<String>? = candidateAllowSupersede ? displayKeys : nil
                     self.applyLearnedPairs(
                         observation: observation,
                         pairs: approvedPairs,
                         aiApprovedImmediateKeys: approvedKeys,
                         contextOnlyAliasKeys: contextOnlyKeys,
-                        allowSupersede: observation.supersededPrevious
+                        allowSupersede: candidateAllowSupersede,
+                        isRevertBatch: false,
+                        trackedKeys: allTrackedKeys,
+                        displayFilterKeys: displayFilterKeys
                     )
                 } else {
                     // Network failure / unparseable response -> conservative offline fallback.
@@ -959,7 +1018,10 @@ public final class DictationCoordinator: ObservableObject {
                         pairs: candidatePairs,
                         aiApprovedImmediateKeys: [],
                         contextOnlyAliasKeys: [],
-                        allowSupersede: observation.supersededPrevious
+                        allowSupersede: candidateAllowSupersede,
+                        isRevertBatch: false,
+                        trackedKeys: rawCandidateKeys,
+                        displayFilterKeys: fallbackDisplayKeys
                     )
                 }
             }
@@ -969,7 +1031,10 @@ public final class DictationCoordinator: ObservableObject {
                 pairs: candidatePairs,
                 aiApprovedImmediateKeys: [],
                 contextOnlyAliasKeys: [],
-                allowSupersede: observation.supersededPrevious
+                allowSupersede: candidateAllowSupersede,
+                isRevertBatch: false,
+                trackedKeys: rawCandidateKeys,
+                displayFilterKeys: fallbackDisplayKeys
             )
         }
     }
@@ -979,7 +1044,10 @@ public final class DictationCoordinator: ObservableObject {
         pairs: [(source: String, target: String)],
         aiApprovedImmediateKeys: Set<String>,
         contextOnlyAliasKeys: Set<String>,
-        allowSupersede: Bool
+        allowSupersede: Bool,
+        isRevertBatch: Bool,
+        trackedKeys: Set<String>,
+        displayFilterKeys: Set<String>? = nil
     ) {
         guard !pairs.isEmpty else { return }
         var capturedOutcome: AutoLearnOutcome?
@@ -1011,16 +1079,21 @@ public final class DictationCoordinator: ObservableObject {
             )
         }
         activeLearnPostDictionary = configStore.config.dictionary
+        recordSessionProcessedKeys(
+            sessionID: observation.sessionID,
+            keys: trackedKeys,
+            isRevert: isRevertBatch,
+            resetSession: canSupersede
+        )
 
         guard let outcome = capturedOutcome, !stateMachine.isBusy else {
             return
         }
 
         let displayLearned: [LearnedCorrectionItem]
-        if !observation.newlyCommittedPairs.isEmpty {
-            let newKeys = Set(observation.newlyCommittedPairs.map { "\($0.source.lowercased())\u{1F}\($0.target)" })
+        if let filterKeys = displayFilterKeys, !filterKeys.isEmpty {
             let filtered = outcome.learnedPairs.filter {
-                newKeys.contains("\($0.source.lowercased())\u{1F}\($0.target)")
+                filterKeys.contains("\($0.source.lowercased())\u{1F}\($0.target)")
             }
             displayLearned = filtered.isEmpty ? outcome.learnedPairs : filtered
         } else {
@@ -1054,6 +1127,7 @@ public final class DictationCoordinator: ObservableObject {
         }
 
         let snapshot = undoBaseSnapshot ?? outcome.undoSnapshot
+        let itemsToSuppress = canSupersede ? outcome.learnedPairs : displayLearned
         hudController.showActionToast(
             message,
             actionIcon: "arrow.uturn.backward",
@@ -1064,12 +1138,13 @@ public final class DictationCoordinator: ObservableObject {
             self.activeLearnSessionID = nil
             self.activeLearnBaseDictionary = nil
             self.activeLearnPostDictionary = nil
+            self.sessionProcessedKeys.removeValue(forKey: observation.sessionID)
             self.configStore.update { cfg in
                 cfg.dictionary.vocabulary = snapshot.vocabulary
                 cfg.dictionary.rules = snapshot.rules
                 cfg.dictionary.pendingAutoLearn = snapshot.pendingAutoLearn
                 if !isRevertToast {
-                    for item in displayLearned {
+                    for item in itemsToSuppress {
                         DictionaryAutoLearner.suppressAutoLearn(
                             source: item.source,
                             target: item.target,
