@@ -161,15 +161,14 @@ public final class HTTPASRClient {
     }
 
     private func transcribeBailianMultimodal(wavData: Data, profile: ASRProfile, hotwords: [String] = []) async throws -> String {
-        guard let url = normalizedEndpointURL(base: profile.baseURL, suffix: "/chat/completions") else {
+        let nativeURL = BailianNativeASR.endpointURL(model: profile.model, baseURL: profile.baseURL)
+        guard let url = nativeURL ?? normalizedEndpointURL(base: profile.baseURL, suffix: "/chat/completions") else {
             throw ASRError.invalidEndpoint(profile.baseURL)
         }
 
-        let payload = Self.makeBailianMultimodalPayload(
-            wavData: wavData,
-            model: profile.model,
-            hotwords: hotwords
-        )
+        let payload = nativeURL != nil
+            ? BailianNativeASR.makePayload(wavData: wavData, model: profile.model)
+            : Self.makeBailianMultimodalPayload(wavData: wavData, model: profile.model, hotwords: hotwords)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -179,10 +178,20 @@ public final class HTTPASRClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
         let (data, response) = try await perform(request)
+        if nativeURL != nil, BailianNativeASR.isNoSpeechResponse(statusCode: response.statusCode, data: data) {
+            return ""
+        }
         guard (200...299).contains(response.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? ""
             let brief = LogSanitizer.redactSecrets(in: String(msg.prefix(180)))
             throw ASRError.serverError(code: UInt32(response.statusCode), message: brief)
+        }
+
+        if nativeURL != nil {
+            guard let text = BailianNativeASR.parseText(from: data) else {
+                throw ASRError.connectionFailed("未解析到识别文本")
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

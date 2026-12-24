@@ -13,6 +13,9 @@ public enum LLMError: LocalizedError {
         case .invalidBaseURL(let url): return "无效或非 HTTPS 的 Base URL：\(url)"
         case .httpError(let status, let msg):
             let lower = msg.lowercased()
+            if let hint = ProviderErrorHint.hint(for: msg) {
+                return "\(hint)（HTTP \(status)）"
+            }
             switch status {
             case 401:
                 return "401 密钥无效或无权限"
@@ -106,7 +109,6 @@ public final class LLMCorrector {
     }
 
     public static func isAnthropicRequest(preset: LLMPreset, baseURL: String) -> Bool {
-        if preset == .claude { return true }
         let lower = baseURL.lowercased()
         return lower.contains("api.anthropic.com") && !lower.contains("/chat/completions")
     }
@@ -236,7 +238,7 @@ public final class LLMCorrector {
         dictionaryHints: [DictionaryCandidateHint]
     ) -> String {
         guard !dictionaryHints.isEmpty else {
-            return context?.formatUserMessage(for: text) ?? text
+            return context?.formatUserMessage(for: text) ?? ActiveInputContext.proofreadMessage(for: text)
         }
 
         var lines: [String] = []
@@ -265,7 +267,7 @@ public final class LLMCorrector {
         }
 
         guard !hintLines.isEmpty else {
-            return context?.formatUserMessage(for: text) ?? text
+            return context?.formatUserMessage(for: text) ?? ActiveInputContext.proofreadMessage(for: text)
         }
 
         lines.append("[可能相关的个人常用词（仅语境相符时采用，原词通顺请保留）]")
@@ -887,7 +889,7 @@ public final class LLMCorrector {
             throw LLMError.missingCredentials
         }
 
-        let userMessage = context?.formatUserMessage(for: text) ?? text
+        let userMessage = context?.formatUserMessage(for: text) ?? ActiveInputContext.proofreadMessage(for: text)
         let effectivePrompt = Self.effectiveSystemPrompt(basePrompt: config.systemPrompt, context: context)
         let strategy = config.thinkingMode.resolvedStrategy(
             preset: config.preset,

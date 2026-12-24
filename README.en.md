@@ -34,8 +34,8 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
   Supports any custom keyboard shortcut or mouse button, with both hold-to-talk and tap-to-toggle modes.
 - **Multi-Provider Priority & Auto-Fallback**
   Drag to reorder providers; DotSay automatically switches to a backup provider if the primary one fails or times out.
-  - **Speech Recognition**: Optional on-demand **local offline model (SenseVoice Small)**, plus built-in presets for Volcengine Doubao, Alibaba Bailian, DeepSeek, SiliconFlow, OpenAI, Groq, and Custom OpenAI-compatible endpoints.
-  - **AI Text Polish**: Built-in presets for Alibaba Bailian, Volcengine Ark, DeepSeek, Zhipu GLM, Kimi, SiliconFlow, OpenAI, Google Gemini, Anthropic Claude, xAI Grok, Groq, OpenRouter, plus Custom OpenAI-compatible endpoints.
+  - **Speech Recognition**: Optional on-demand **local offline model (SenseVoice Small)**, plus built-in presets for Volcengine Doubao, Alibaba Bailian, DeepSeek, and Custom OpenAI-compatible endpoints.
+  - **AI Text Polish**: Built-in presets for Alibaba Bailian, Volcengine Ark, DeepSeek, plus Custom OpenAI-compatible endpoints.
 - **Minimal Floating Capsule**
   Displays live text and status while you speak; one-click retry or re-transcribe for your last recording from the menu bar; automatically copies to the clipboard when no text field is active (configurable).
 - **Auto-Learn Personal Dictionary**

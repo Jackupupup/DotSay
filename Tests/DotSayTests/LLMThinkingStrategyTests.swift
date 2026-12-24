@@ -133,14 +133,12 @@ struct LLMThinkingStrategyTests {
         #expect(enableFalse["enable_thinking"] as? Bool == false)
 
         var o3Cfg = baseCfg
-        o3Cfg.preset = .openai
         o3Cfg.model = "o3-mini"
         let o3Low = LLMCorrector.buildOpenAICompatiblePayload(text: "hi", systemPrompt: "p", config: o3Cfg, strategy: .reasoningEffortLow)
         #expect(o3Low["reasoning_effort"] as? String == "low")
         #expect(o3Low["temperature"] == nil)
 
         var haiku55 = baseCfg
-        haiku55.preset = .claude
         haiku55.model = "claude-haiku-5-5"
         let haikuPayload = LLMCorrector.buildAnthropicPayload(text: "hi", systemPrompt: "p", config: haiku55, strategy: .anthropicEffortLow)
         #expect((haikuPayload["output_config"] as? [String: String])?["effort"] == "low")
@@ -335,7 +333,7 @@ struct LLMThinkingStrategyTests {
         let corrector = LLMCorrector(session: session)
         let profile = LLMProfile(
             name: "OpenAI",
-            preset: .openai,
+            preset: .custom,
             baseURL: "https://\(host)/v1",
             apiKey: "dummy-key",
             model: "gpt-5.4-mini",
@@ -352,7 +350,7 @@ struct LLMThinkingStrategyTests {
     }
 
     @Test func anthropicClaude55AutoSendsEffortLowWithoutTemperature() async throws {
-        let host = "mock-\(UUID().uuidString.lowercased()).example.com"
+        let host = "api.anthropic.com"
         defer { HostScopedMockURLProtocol.unregister(host: host) }
         let recorded = RecordedRequestsBox()
 
@@ -365,7 +363,7 @@ struct LLMThinkingStrategyTests {
         let corrector = LLMCorrector(session: session)
         let haiku = LLMProfile(
             name: "Haiku 5.5",
-            preset: .claude,
+            preset: .custom,
             baseURL: "https://\(host)/v1",
             apiKey: "dummy-key",
             model: "claude-haiku-5-5",
@@ -379,7 +377,7 @@ struct LLMThinkingStrategyTests {
 
         let sonnet = LLMProfile(
             name: "Sonnet 5.5",
-            preset: .claude,
+            preset: .custom,
             baseURL: "https://\(host)/v1",
             apiKey: "dummy-key",
             model: "claude-sonnet-5-5",
@@ -396,7 +394,7 @@ struct LLMThinkingStrategyTests {
     @Test func rawPromptOmitsMaxTokensForStrictReasoningModelsAndRetriesWhenRejected() async throws {
         let gpt5Config = LLMConfig(
             enabled: true,
-            preset: .openai,
+            preset: .custom,
             baseURL: "https://api.openai.com/v1",
             apiKey: "dummy-key",
             model: "gpt-5-mini",

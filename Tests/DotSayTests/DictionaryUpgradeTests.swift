@@ -1097,7 +1097,7 @@ struct DictionaryUpgradeTests {
         let validProfile = LLMProfile(
             name: "Mock",
             enabled: true,
-            preset: .openai,
+            preset: .custom,
             baseURL: "https://api.example.com/v1",
             apiKey: "dummy-key",
             model: "gpt-4o-mini",

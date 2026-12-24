@@ -178,7 +178,9 @@ struct SecurityHardeningTests {
         let unrelatedHints = DictionaryPostProcessor.retrieveLLMCandidateHints(for: "明天去买点咖啡", config: config)
         #expect(unrelatedHints.isEmpty)
         let promptWithoutHints = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil, dictionaryHints: unrelatedHints)
-        #expect(LLMCorrector.formatUserMessage(for: "明天去买点咖啡", context: nil, dictionaryHints: unrelatedHints) == "明天去买点咖啡")
+        let bare = LLMCorrector.formatUserMessage(for: "明天去买点咖啡", context: nil, dictionaryHints: unrelatedHints)
+        #expect(bare.contains("[待校对语音文本]\n明天去买点咖啡"))
+        #expect(!bare.contains("[可能相关的个人常用词"))
 
         // Relevant utterance -> ONLY the matched hint is attached; unrelated secret entry stays local
         let hints = DictionaryPostProcessor.retrieveLLMCandidateHints(for: "我之前用过 spoken 这个软件", config: config)
