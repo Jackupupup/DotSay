@@ -131,8 +131,8 @@ public struct SemanticVersion: Comparable, Equatable, Hashable, Sendable, Custom
 }
 
 public enum AppMetadata {
-    public static let fallbackShortVersion = "0.1.6"
-    public static let fallbackBuildNumber = "7"
+    public static let fallbackShortVersion = "0.1.7"
+    public static let fallbackBuildNumber = "8"
     public static let repositoryOwner = "Jackupupup"
     public static let repositoryName = "DotSay"
     public static let repositorySlug = "\(repositoryOwner)/\(repositoryName)"
