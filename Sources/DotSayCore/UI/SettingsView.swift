@@ -150,8 +150,6 @@ public struct SettingsView: View {
                     modelsTab
                 case .history:
                     historyTab
-                case .dictionary:
-                    DictionarySettingsView(store: store)
                 case .triggers:
                     triggersTab
                 case .general:
@@ -274,7 +272,7 @@ public struct SettingsView: View {
         case (true, false):
             return "当前主听写为本地离线，但队列中仍启用了云端备用听写：本地识别失败或未识别出内容时，音频会自动顺延发往云端备用模型。如需 100% 离线，请关闭云端备用模型。"
         case (false, true):
-            return "当前语音识别在本地离线完成，但已开启云端 AI 处理：转写文本及命中的少量个人词典候选词会发往云端 AI 润色。如需 100% 离线，请关闭下方「AI 处理模型」。"
+            return "当前语音识别在本地离线完成，但已开启云端 AI 处理：转写文本会发往云端 AI 润色。如需 100% 离线，请关闭下方「AI 处理模型」。"
         case (false, false):
             return nil
         }

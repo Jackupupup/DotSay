@@ -68,31 +68,23 @@ struct HUDTextScrollTests {
         #expect(window.scrollOffset == 0)
     }
 
-    @Test func actionToastPillExpandsToFitLongCorrectionWithoutTruncation() {
+    @Test func toastPillWidthStaysBoundedForLongMessages() {
         let messages = [
-            "已学会：cloud code → Claude Code",
-            "已学会：CapsWriter-Offline → CapsWriter-Offline",
-            "已学会：dot c → dotsay"
+            "已复制到剪贴板",
+            "AI 失败，已输出原文",
+            "未识别到语音（系统麦克风音量仅 12%）"
         ]
         for msg in messages {
-            let content = HUDContentState.actionToast(
-                message: msg,
-                actionIcon: "arrow.uturn.backward",
-                actionTooltip: "撤回本次自动学习"
-            )
+            let content = HUDContentState.toast(message: msg, style: .warning)
             let width = HUDMetrics.targetPillWidth(for: content, measuredTextWidth: 0, hasText: true)
             let textWidth = HUDMetrics.measureTextWidth(msg)
-            #expect(width >= textWidth + 90)
+            #expect(width >= textWidth + HUDMetrics.toastChromeWidth)
             #expect(width <= HUDMetrics.canvasWidth - 48)
         }
 
-        let extreme = "已学会：" + String(repeating: "LongDictionaryWord", count: 8)
-        let extremeContent = HUDContentState.actionToast(
-            message: extreme,
-            actionIcon: "arrow.uturn.backward",
-            actionTooltip: "撤回本次自动学习"
-        )
-        #expect(HUDMetrics.targetPillWidth(for: extremeContent, measuredTextWidth: 0, hasText: true) <= HUDMetrics.maxActionToastWidth)
+        let extreme = String(repeating: "LongToastMessage", count: 8)
+        let extremeContent = HUDContentState.toast(message: extreme, style: .error)
+        #expect(HUDMetrics.targetPillWidth(for: extremeContent, measuredTextWidth: 0, hasText: true) <= HUDMetrics.maxPillWidth)
         #expect(HUDMetrics.targetPillWidth(for: extremeContent, measuredTextWidth: 0, hasText: true, maxWidth: 400) == 400)
     }
 }

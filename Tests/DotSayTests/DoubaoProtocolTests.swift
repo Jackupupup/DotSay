@@ -25,18 +25,11 @@ struct DoubaoProtocolTests {
         #expect(request?["corpus"] == nil)
     }
 
-    @Test func fullClientRequestEncodesSanitizedHotwordsAsCorpusContextJSON() throws {
-        let frame = try DoubaoProtocol.makeFullClientRequest(
-            uid: "test-uid",
-            hotwords: ["  DotSay ", "dotsay", "", "Antigravity", "OpenRouter"]
-        )
+    @Test func fullClientRequestNeverIncludesCorpusHotwordsContext() throws {
+        let frame = try DoubaoProtocol.makeFullClientRequest(uid: "test-uid")
         let json = try JSONSerialization.jsonObject(with: frame.subdata(in: 8..<frame.count)) as? [String: Any]
         let request = json?["request"] as? [String: Any]
-        let corpus = request?["corpus"] as? [String: Any]
-        let contextStr = try #require(corpus?["context"] as? String)
-        let contextObj = try JSONSerialization.jsonObject(with: Data(contextStr.utf8)) as? [String: Any]
-        let hotwords = try #require(contextObj?["hotwords"] as? [[String: String]])
-        #expect(hotwords.map { $0["word"] ?? "" } == ["DotSay", "Antigravity", "OpenRouter"])
+        #expect(request?["corpus"] == nil)
     }
 
     private final class MockTransportBox: @unchecked Sendable {

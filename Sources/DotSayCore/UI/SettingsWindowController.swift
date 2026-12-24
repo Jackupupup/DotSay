@@ -5,7 +5,6 @@ import Combine
 public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case models
     case history
-    case dictionary
     case triggers
     case general
     case about
@@ -16,7 +15,6 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .models: return "模型"
         case .history: return "历史"
-        case .dictionary: return "词典"
         case .triggers: return "触发"
         case .general: return "通用"
         case .about: return "关于"
@@ -27,7 +25,6 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .models: return "square.stack.3d.up"
         case .history: return "clock.arrow.circlepath"
-        case .dictionary: return "book.closed"
         case .triggers: return "keyboard"
         case .general: return "gearshape"
         case .about: return "info.circle"

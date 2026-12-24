@@ -188,71 +188,43 @@ struct FailoverTests {
         }
     }
 
-    @Test func httpASRHotwordsEncodeForBailianMultimodalAndWhisperSafely() {
+    @Test func bailianMultimodalPayloadCarriesOnlyAudioAndNoHotwordPrompt() {
         let wav = WAVEncoder.encodePCM16kMono(Data(count: 320))
-        let payloadNoHotwords = HTTPASRClient.makeBailianMultimodalPayload(
+        let payload = HTTPASRClient.makeBailianMultimodalPayload(
             wavData: wav,
-            model: "qwen3-asr-flash",
-            hotwords: []
+            model: "qwen3-asr-flash"
         )
-        let msgsNoHotwords = payloadNoHotwords["messages"] as? [[String: Any]] ?? []
-        #expect(msgsNoHotwords.count == 1)
-        #expect(msgsNoHotwords[0]["role"] as? String == "user")
-
-        let payloadWithHotwords = HTTPASRClient.makeBailianMultimodalPayload(
-            wavData: wav,
-            model: "qwen3-asr-flash",
-            hotwords: ["  DotSay ", "dotsay", "Antigravity"]
-        )
-        let msgsWithHotwords = payloadWithHotwords["messages"] as? [[String: Any]] ?? []
-        #expect(msgsWithHotwords.count == 2)
-        #expect(msgsWithHotwords[0]["role"] as? String == "system")
-        #expect(msgsWithHotwords[0]["content"] as? String == "DotSay、Antigravity")
-        #expect(msgsWithHotwords[1]["role"] as? String == "user")
-
-        #expect(HTTPASRClient.whisperHotwordPrompt(from: []) == nil)
-        let whisperPrompt = HTTPASRClient.whisperHotwordPrompt(from: ["DotSay", "Antigravity", "dotsay"])
-        #expect(whisperPrompt == "DotSay, Antigravity")
-        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay, Antigravity", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "")
-        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "DotSay 很好用", hotwords: ["DotSay", "Antigravity"], prompt: whisperPrompt) == "DotSay 很好用")
-        #expect(HTTPASRClient.sanitizeWhisperPromptEcho(text: "  Hello DotSay \n", hotwords: [], prompt: nil) == "Hello DotSay")
-
-        #expect(ASRProviderKind.doubaoStreaming.supportsCloudHotwords == true)
-        #expect(ASRProviderKind.bailianMultimodal.supportsCloudHotwords == true)
-        #expect(ASRProviderKind.openAIWhisper.supportsCloudHotwords == true)
-        #expect(ASRProviderKind.deepseekASR.supportsCloudHotwords == false)
+        let msgs = payload["messages"] as? [[String: Any]] ?? []
+        #expect(msgs.count == 1)
+        #expect(msgs[0]["role"] as? String == "user")
+        #expect(msgs[0]["content"] is [[String: Any]])
     }
 
-    @Test func llmStaticSystemPromptStaysIdenticalAcrossContextAndHintsForPrefixCache() async {
+    @Test func llmStaticSystemPromptStaysIdenticalAcrossContextForPrefixCache() async {
         let basePrompt = LLMConfig.defaultSystemPrompt
         #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: "", context: nil) == LLMCorrector.builtInSpeechKernel)
         #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: "   ", context: nil) == LLMCorrector.builtInSpeechKernel)
         #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: LLMCorrector.builtInSpeechKernel, context: nil) == LLMCorrector.builtInSpeechKernel)
 
         let realContext = ActiveInputContext(appName: "Cursor", beforeCursor: "hello ", afterCursor: "")
-        let hint = DictionaryCandidateHint(entryID: UUID(), word: "spokenly", matchedAliases: ["spoken"])
 
-        let promptNone = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil, dictionaryHints: [])
-        let promptContextOnly = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext, dictionaryHints: [])
-        let promptHintOnly = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil, dictionaryHints: [hint])
-        let promptBoth = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext, dictionaryHints: [hint])
+        let promptNone = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: nil)
+        let promptContextOnly = LLMCorrector.effectiveSystemPrompt(basePrompt: basePrompt, context: realContext)
 
-        // Byte-for-byte identical across all 4 combinations for KV prefix cache stability
+        // Byte-for-byte identical for KV prefix cache stability
         #expect(promptNone == promptContextOnly)
-        #expect(promptNone == promptHintOnly)
-        #expect(promptNone == promptBoth)
         #expect(promptNone.hasPrefix(LLMCorrector.builtInSpeechKernel))
         #expect(promptNone.contains("用户风格要求：\(basePrompt)"))
 
         // Custom style prompt still gets byte-0 kernel prefix and is idempotent
         let customStyle = "整理为简洁的英文邮件"
-        let customEffective = LLMCorrector.effectiveSystemPrompt(basePrompt: customStyle, context: realContext, dictionaryHints: [hint])
+        let customEffective = LLMCorrector.effectiveSystemPrompt(basePrompt: customStyle, context: realContext)
         #expect(customEffective.hasPrefix(LLMCorrector.builtInSpeechKernel))
         #expect(customEffective.contains("用户风格要求：\(customStyle)"))
-        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: customEffective, context: nil, dictionaryHints: []) == customEffective)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: customEffective, context: nil) == customEffective)
 
         // Idempotent: calling effectiveSystemPrompt again (e.g. correctWithFailover -> correctDetailed) must not double-wrap
-        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: promptNone, context: realContext, dictionaryHints: [hint]) == promptNone)
+        #expect(LLMCorrector.effectiveSystemPrompt(basePrompt: promptNone, context: realContext) == promptNone)
 
         var profile = LLMProfile.bailianDefault(name: "主力")
         profile.apiKey = "dummy-1"
