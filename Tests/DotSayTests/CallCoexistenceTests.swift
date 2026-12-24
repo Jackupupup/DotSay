@@ -87,6 +87,26 @@ struct CallCoexistenceTests {
         ) == true)
     }
 
+    @Test func evaluateOtherProcessInputUsageIgnoresSystemVoiceDaemon() {
+        let selfPID: pid_t = 4242
+        // corespeechd (Hey Siri listener) keeps mic input open permanently; it must not count as a call.
+        #expect(AudioDeviceManager.evaluateOtherProcessInputUsage(
+            processes: [
+                ProcessInputUsage(pid: 732, isRunningInput: true, bundleID: "com.apple.CoreSpeech")
+            ],
+            currentPID: selfPID
+        ) == false)
+
+        // A real third-party app recording from the mic still counts.
+        #expect(AudioDeviceManager.evaluateOtherProcessInputUsage(
+            processes: [
+                ProcessInputUsage(pid: 732, isRunningInput: true, bundleID: "com.apple.CoreSpeech"),
+                ProcessInputUsage(pid: 2002, isRunningInput: true, bundleID: "us.zoom.xos")
+            ],
+            currentPID: selfPID
+        ) == true)
+    }
+
     @Test func evaluateFallbackInputUsageAvoidsDuplexPlaybackFalsePositives() {
         // Duplex device (e.g. AirPods playing music) must not trigger false call coexistence.
         #expect(AudioDeviceManager.evaluateFallbackInputUsage(

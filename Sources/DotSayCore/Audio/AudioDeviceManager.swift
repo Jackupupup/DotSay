@@ -49,10 +49,12 @@ public struct CallCoexistenceDecision: Equatable, Sendable {
 public struct ProcessInputUsage: Equatable, Sendable {
     public let pid: pid_t
     public let isRunningInput: Bool
+    public let bundleID: String?
 
-    public init(pid: pid_t, isRunningInput: Bool) {
+    public init(pid: pid_t, isRunningInput: Bool, bundleID: String? = nil) {
         self.pid = pid
         self.isRunningInput = isRunningInput
+        self.bundleID = bundleID
     }
 }
 
@@ -174,11 +176,23 @@ public enum AudioDeviceManager {
         return isDeviceHoggedByAnotherProcess(deviceID, currentPID: currentPID)
     }
 
+    /// macOS system daemons that keep a mic stream open permanently (e.g. "Hey Siri" listening
+    /// in `corespeechd`). They are not call/recording apps, so they must not suppress feedback chimes.
+    static let ignoredSystemInputBundleIDs: Set<String> = [
+        "com.apple.CoreSpeech"
+    ]
+
     public static func evaluateOtherProcessInputUsage(
         processes: [ProcessInputUsage],
         currentPID: pid_t
     ) -> Bool {
-        processes.contains { $0.pid != currentPID && $0.isRunningInput }
+        processes.contains { process in
+            guard process.pid != currentPID, process.isRunningInput else { return false }
+            if let bundleID = process.bundleID, ignoredSystemInputBundleIDs.contains(bundleID) {
+                return false
+            }
+            return true
+        }
     }
 
     public static func evaluateFallbackInputUsage(devices: [FallbackInputDeviceState]) -> Bool {
@@ -237,7 +251,23 @@ public enum AudioDeviceManager {
                         guard AudioObjectGetPropertyData(obj, &runAddr, 0, nil, &runSize, &runningInput) == noErr else {
                             continue
                         }
-                        usages.append(ProcessInputUsage(pid: pid, isRunningInput: runningInput != 0))
+                        var bundleRef: Unmanaged<CFString>?
+                        var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+                        var bundleAddr = AudioObjectPropertyAddress(
+                            mSelector: kAudioProcessPropertyBundleID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        var bundleID: String?
+                        if AudioObjectGetPropertyData(obj, &bundleAddr, 0, nil, &bundleSize, &bundleRef) == noErr,
+                           let ref = bundleRef {
+                            bundleID = ref.takeRetainedValue() as String
+                        }
+                        usages.append(ProcessInputUsage(
+                            pid: pid,
+                            isRunningInput: runningInput != 0,
+                            bundleID: bundleID
+                        ))
                     }
                     return evaluateOtherProcessInputUsage(processes: usages, currentPID: currentPID)
                 }
