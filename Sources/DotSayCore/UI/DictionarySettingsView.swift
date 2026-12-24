@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import UniformTypeIdentifiers
 
 private enum UnifiedDictionaryItem: Identifiable {
     case vocabulary(VocabularyEntry)
@@ -140,10 +141,54 @@ public struct DictionarySettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            learnLogRow
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .cardStyle()
+    }
+
+    private var learnLogRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("学习日志")
+                    .font(.system(size: 12.5, weight: .medium))
+                Text("记录自动学习、撤销、AI 判定与命中，仅保存在本机")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button("导出日志…") { exportLearnLog() }
+                .controlSize(.small)
+        }
+    }
+
+    private func exportLearnLog() {
+        let events = DictionaryLearnEventLog.shared.readAll()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.canCreateDirectories = true
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        panel.nameFieldStringValue = "dotsay-dictionary-learn-\(formatter.string(from: Date())).csv"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try DictionaryLearnExport.writeCSV(events: events, to: url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "导出失败"
+                alert.informativeText = LogSanitizer.safeErrorSummary(error)
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
+        }
     }
 
     // MARK: - Block 2.5: Quick Add Bar
@@ -184,6 +229,7 @@ public struct DictionarySettingsView: View {
             addedCount = DictionaryAutoLearner.addManualInput(raw, into: &cfg.dictionary)
         }
         if addedCount > 0 {
+            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(action: .manualAdd, count: addedCount, note: "quick-add"))
             vm.quickAddText = ""
             vm.quickAddFeedback = "已添加 \(addedCount) 条记录"
         } else {
@@ -238,6 +284,9 @@ public struct DictionarySettingsView: View {
                             store.update { cfg in
                                 DictionaryAutoLearner.promotePending(id: candidate.id, in: &cfg.dictionary)
                             }
+                            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                                action: .promoted, source: candidate.source, target: candidate.target
+                            ))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
@@ -246,6 +295,9 @@ public struct DictionarySettingsView: View {
                             store.update { cfg in
                                 DictionaryAutoLearner.dismissPending(id: candidate.id, in: &cfg.dictionary)
                             }
+                            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                                action: .dismissed, source: candidate.source, target: candidate.target
+                            ))
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 10))
@@ -440,6 +492,7 @@ public struct DictionarySettingsView: View {
                 store.update { cfg in
                     DictionaryAutoLearner.deleteVocabularyEntry(id: entry.id, in: &cfg.dictionary)
                 }
+                DictionaryLearnEventLog.shared.recordRemoval(of: entry)
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11))
@@ -510,6 +563,7 @@ public struct DictionarySettingsView: View {
                 store.update { cfg in
                     DictionaryAutoLearner.deleteRule(id: rule.id, in: &cfg.dictionary)
                 }
+                DictionaryLearnEventLog.shared.recordRemoval(of: rule)
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11))

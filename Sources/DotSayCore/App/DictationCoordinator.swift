@@ -670,6 +670,16 @@ public final class DictationCoordinator: ObservableObject {
                 configStore.update { nextCfg in
                     _ = DictionaryAutoLearner.recordHits(allAppliedHits, into: &nextCfg.dictionary)
                 }
+                for hit in allAppliedHits {
+                    DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                        action: .hit,
+                        source: hit.original,
+                        target: hit.replacement,
+                        appBundleID: activeBundleID,
+                        hitKind: hit.kind.rawValue,
+                        entryID: hit.entryID?.uuidString
+                    ))
+                }
             }
 
             self.hasRetryableFailedAudio = false
@@ -971,6 +981,7 @@ public final class DictationCoordinator: ObservableObject {
                 guard self.configStore.config.dictionary.autoLearnEnabled else { return }
 
                 if let judgments = judgments {
+                    self.logLearnJudgments(judgments, observation: observation)
                     self.recordSessionProcessedKeys(
                         sessionID: sessionID,
                         keys: rawCandidateKeys,
@@ -1013,6 +1024,13 @@ public final class DictationCoordinator: ObservableObject {
                     )
                 } else {
                     // Network failure / unparseable response -> conservative offline fallback.
+                    DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                        action: .judgeFallback,
+                        sessionID: observation.sessionID.uuidString,
+                        appName: observation.appName,
+                        appBundleID: observation.appBundleID,
+                        count: candidatePairs.count
+                    ))
                     self.applyLearnedPairs(
                         observation: observation,
                         pairs: candidatePairs,
@@ -1036,6 +1054,99 @@ public final class DictationCoordinator: ObservableObject {
                 trackedKeys: rawCandidateKeys,
                 displayFilterKeys: fallbackDisplayKeys
             )
+        }
+    }
+
+    // MARK: - Learning event log
+
+    private func logLearnJudgments(
+        _ judgments: [DictionaryLearnJudgment],
+        observation: PostPasteEditObservationResult
+    ) {
+        for item in judgments {
+            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                action: .judged,
+                source: item.normalizedSource,
+                target: item.normalizedTarget,
+                sessionID: observation.sessionID.uuidString,
+                appName: observation.appName,
+                appBundleID: observation.appBundleID,
+                category: item.category.rawValue,
+                approved: item.worthLearning && item.category == .personalTerm,
+                safeForBlindReplace: item.safeForBlindReplace
+            ))
+        }
+    }
+
+    private func logLearnOutcome(
+        _ outcome: AutoLearnOutcome,
+        observation: PostPasteEditObservationResult
+    ) {
+        let sid = observation.sessionID.uuidString
+        for item in outcome.learnedPairs {
+            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                action: .learned,
+                source: item.source,
+                target: item.target,
+                sessionID: sid,
+                appName: observation.appName,
+                appBundleID: observation.appBundleID,
+                promotedToVocabulary: item.promotedToVocabulary
+            ))
+        }
+        for item in outcome.deferredPairs {
+            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                action: .deferred,
+                source: item.source,
+                target: item.target,
+                sessionID: sid,
+                appName: observation.appName,
+                appBundleID: observation.appBundleID,
+                count: item.count
+            ))
+        }
+        for item in outcome.revertedHits {
+            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                action: .reverted,
+                source: item.original,
+                target: item.replacement,
+                sessionID: sid,
+                appName: observation.appName,
+                appBundleID: observation.appBundleID
+            ))
+        }
+    }
+
+    private func logUndo(
+        isRevertToast: Bool,
+        itemsToSuppress: [LearnedCorrectionItem],
+        revertedHits: [RevertedHitItem],
+        observation: PostPasteEditObservationResult
+    ) {
+        let sid = observation.sessionID.uuidString
+        if isRevertToast {
+            for item in revertedHits {
+                DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                    action: .revertRestored,
+                    source: item.original,
+                    target: item.replacement,
+                    sessionID: sid,
+                    appName: observation.appName,
+                    appBundleID: observation.appBundleID
+                ))
+            }
+        } else {
+            for item in itemsToSuppress {
+                DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
+                    action: .undone,
+                    source: item.source,
+                    target: item.target,
+                    sessionID: sid,
+                    appName: observation.appName,
+                    appBundleID: observation.appBundleID,
+                    promotedToVocabulary: item.promotedToVocabulary
+                ))
+            }
         }
     }
 
@@ -1077,6 +1188,9 @@ public final class DictationCoordinator: ObservableObject {
                 contextOnlyAliasKeys: contextOnlyAliasKeys,
                 into: &cfg.dictionary
             )
+        }
+        if let outcome = capturedOutcome {
+            logLearnOutcome(outcome, observation: observation)
         }
         activeLearnPostDictionary = configStore.config.dictionary
         recordSessionProcessedKeys(
@@ -1153,6 +1267,12 @@ public final class DictationCoordinator: ObservableObject {
                     }
                 }
             }
+            self.logUndo(
+                isRevertToast: isRevertToast,
+                itemsToSuppress: itemsToSuppress,
+                revertedHits: outcome.revertedHits,
+                observation: observation
+            )
             self.hudController.showToast(undoToastText, isWarning: false, duration: 1.2)
         }
     }
