@@ -131,6 +131,105 @@ struct FailoverTests {
         #expect(translated.allFailed == false)
     }
 
+    @Test func llmPreservesQuestionAndExclamationMarksFromASR() async {
+        var profile = LLMProfile.bailianDefault(name: "主力百炼")
+        profile.apiKey = "dummy-1"
+        let pipeline = LLMPipelineConfig(
+            enabled: true,
+            systemPrompt: LLMConfig.defaultSystemPrompt,
+            profiles: [profile]
+        )
+
+        let questionResult = await LLMCorrector.correctWithFailover(
+            text: "是不是最契合的？",
+            pipeline: pipeline,
+            runner: { _, _, prompt in
+                #expect(prompt.hasPrefix(LLMCorrector.builtInSpeechKernel))
+                #expect(!prompt.contains("单句省略句末句号"))
+                return "是不是最契合的？"
+            }
+        )
+        #expect(questionResult.text == "是不是最契合的？")
+
+        let exclamationResult = await LLMCorrector.correctWithFailover(
+            text: "千万别删掉这个！",
+            pipeline: pipeline,
+            runner: { _, _, _ in
+                return "千万别删掉这个！"
+            }
+        )
+        #expect(exclamationResult.text == "千万别删掉这个！")
+
+        let multiSentenceResult = await LLMCorrector.correctWithFailover(
+            text: "有两个问题。第一个是配置问题。",
+            pipeline: pipeline,
+            runner: { _, _, _ in
+                return "有两个问题。第一个是配置问题。"
+            }
+        )
+        #expect(multiSentenceResult.text == "有两个问题。第一个是配置问题。")
+    }
+
+    @Test func llmFailoverPassesFormattedMessageWithoutDoubleWrapping() async {
+        var profile = LLMProfile.bailianDefault(name: "主力百炼")
+        profile.apiKey = "dummy-1"
+        let pipeline = LLMPipelineConfig(
+            enabled: true,
+            systemPrompt: LLMConfig.defaultSystemPrompt,
+            profiles: [profile]
+        )
+
+        var seenInput = ""
+        let result = await LLMCorrector.correctWithFailover(
+            text: "测试消息包装",
+            pipeline: pipeline,
+            runner: { input, _, _ in
+                seenInput = input
+                return "测试消息包装"
+            }
+        )
+        #expect(result.text == "测试消息包装")
+        #expect(seenInput == ActiveInputContext.proofreadMessage(for: "测试消息包装"))
+        #expect(seenInput.components(separatedBy: "[待校对语音文本]").count == 2)
+    }
+
+    @Test func adaptiveTimeoutsScaleForLongDictationAndBudgetCapsFailover() async {
+        #expect(LLMCorrector.adaptiveTimeoutSeconds(baseTimeout: 6, textLength: 10) == 6)
+        #expect(LLMCorrector.adaptiveTimeoutSeconds(baseTimeout: 6, textLength: 500) == 14)
+        #expect(LLMCorrector.adaptiveTimeoutSeconds(baseTimeout: 6, textLength: 100_000) == 60)
+        #expect(LLMCorrector.pipelineTotalBudgetSeconds(textLength: 10, baseTimeouts: [6, 6]) == 12)
+        #expect(LLMCorrector.pipelineTotalBudgetSeconds(textLength: 500, baseTimeouts: [6, 6]) == 21)
+        #expect(LLMCorrector.pipelineTotalBudgetSeconds(textLength: 100_000, baseTimeouts: [6, 6]) == 90)
+
+        #expect(HTTPASRClient.adaptiveTimeoutSeconds(baseTimeout: 15, pcmByteCount: 32_000 * 10) == 15)
+        #expect(HTTPASRClient.adaptiveTimeoutSeconds(baseTimeout: 15, pcmByteCount: 32_000 * 120) == 70)
+        #expect(HTTPASRClient.adaptiveTimeoutSeconds(baseTimeout: 15, pcmByteCount: 32_000 * 10_000) == 180)
+
+        var primary = LLMProfile.bailianDefault(name: "主模型")
+        primary.apiKey = "dummy-1"
+        primary.timeoutSeconds = 6
+        var backup = LLMProfile.volcArkDefault(name: "备用模型")
+        backup.apiKey = "dummy-2"
+        backup.timeoutSeconds = 6
+        let pipeline = LLMPipelineConfig(enabled: true, systemPrompt: "p", profiles: [primary, backup])
+
+        var attempted: [String] = []
+        let result = await LLMCorrector.correctWithFailover(
+            text: "测试预算",
+            pipeline: pipeline,
+            runner: { _, profile, _ in
+                attempted.append(profile.name)
+                if profile.id == primary.id {
+                    throw LLMError.timeout
+                }
+                return "备用成功"
+            }
+        )
+        #expect(result.text == "备用成功")
+        #expect(result.didFallback == true)
+        #expect(attempted == ["主模型", "备用模型"])
+    }
+
     @Test func disabledPipelineSkipsLLMAndEmptyStyleUsesBuiltInKernelOnly() async {
         var profile = LLMProfile.bailianDefault(name: "主力百炼")
         profile.apiKey = "dummy-1"

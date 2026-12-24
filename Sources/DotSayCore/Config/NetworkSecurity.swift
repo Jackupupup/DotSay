@@ -140,6 +140,8 @@ public enum LogSanitizer {
                 return "LLMError.emptyResponse"
             case .networkError(let msg):
                 return "LLMError.networkError(\(redactSecrets(in: msg)))"
+            case .timeout:
+                return "LLMError.timeout"
             }
         case let asrError as ASRError:
             switch asrError {

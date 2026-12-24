@@ -7,8 +7,8 @@ public final class HTTPASRClient {
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil
         cfg.httpShouldSetCookies = false
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 30
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 240
         cfg.httpMaximumConnectionsPerHost = 4
         return URLSession(configuration: cfg, delegate: sharedRedirectDelegate, delegateQueue: nil)
     }()
@@ -38,6 +38,11 @@ public final class HTTPASRClient {
     }
 
     public func transcribe(pcmData: Data, profile: ASRProfile) async throws -> String {
+        var effectiveProfile = profile
+        effectiveProfile.timeoutSeconds = Self.adaptiveTimeoutSeconds(
+            baseTimeout: profile.timeoutSeconds,
+            pcmByteCount: pcmData.count
+        )
         if profile.kind == .localSenseVoice {
             let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
             return try await LocalSenseVoiceEngine.shared.transcribe(
@@ -64,14 +69,22 @@ public final class HTTPASRClient {
                 language: profile.localLanguage
             )
         case .bailianMultimodal:
-            return try await transcribeBailianMultimodal(wavData: wavData, profile: profile)
+            return try await transcribeBailianMultimodal(wavData: wavData, profile: effectiveProfile)
         case .deepseekASR:
-            return try await transcribeDeepSeekASR(wavData: wavData, profile: profile)
+            return try await transcribeDeepSeekASR(wavData: wavData, profile: effectiveProfile)
         case .openAIWhisper:
-            return try await transcribeOpenAIWhisper(wavData: wavData, profile: profile)
+            return try await transcribeOpenAIWhisper(wavData: wavData, profile: effectiveProfile)
         case .doubaoStreaming:
-            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: profile)
+            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile)
         }
+    }
+
+    /// Scales the HTTP ASR timeout with audio duration so long recordings sent to a fallback
+    /// provider are not cut off by the short timeout that suits brief dictations.
+    public static func adaptiveTimeoutSeconds(baseTimeout: Double, pcmByteCount: Int) -> Double {
+        let durationSeconds = Double(max(0, pcmByteCount)) / 32_000.0
+        let adaptive = min(180.0, 10.0 + durationSeconds * 0.5)
+        return max(max(5.0, baseTimeout), adaptive)
     }
 
     public static func makeBailianMultimodalPayload(
