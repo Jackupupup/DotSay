@@ -362,13 +362,14 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         urlConfig.urlCache = nil
         urlConfig.httpCookieStorage = nil
         urlConfig.httpShouldSetCookies = false
-        urlConfig.timeoutIntervalForRequest = 10
-        urlConfig.timeoutIntervalForResource = 120
+        urlConfig.timeoutIntervalForRequest = 30
+        urlConfig.timeoutIntervalForResource = 240
         return URLSession(configuration: urlConfig, delegate: sharedRedirectDelegate, delegateQueue: nil)
     }()
 
     private let config: ASRConfig
-    private let finishTimeoutNanoseconds: UInt64
+    let finishTimeoutNanoseconds: UInt64
+    private let usesAdaptiveFinishTimeout: Bool
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
     private let frameSender = DoubaoSerialFrameSender()
@@ -376,13 +377,20 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     private let lock = NSLock()
     private var isClosed = false
     private var isFinished = false
+    private var hasFinalResponse = false
+    private var audioBytesReceived = 0
     private var latestText = ""
     private var lastError: Error?
     private var onPartialText: ((String) -> Void)?
     private var finishContinuation: CheckedContinuation<String, Error>?
 
     public convenience init(profile: ASRProfile) {
-        self.init(config: profile.toLegacyASRConfig())
+        let timeoutSeconds = min(max(0.1, profile.timeoutSeconds), 600.0)
+        self.init(
+            config: profile.toLegacyASRConfig(),
+            finishTimeoutNanoseconds: UInt64(timeoutSeconds * 1_000_000_000),
+            usesAdaptiveFinishTimeout: true
+        )
     }
 
     /// Replays already-recorded 16kHz PCM audio through Doubao streaming ASR (used for fallback backups).
@@ -391,7 +399,13 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         profile: ASRProfile
     ) async throws -> String {
         guard !pcmData.isEmpty else { return "" }
-        let session = DoubaoStreamingASRSession(profile: profile)
+        let durationSeconds = Double(pcmData.count) / 32_000.0
+        let timeoutSeconds = max(profile.timeoutSeconds, min(180.0, 10.0 + durationSeconds * 0.5))
+        let session = DoubaoStreamingASRSession(
+            config: profile.toLegacyASRConfig(),
+            finishTimeoutNanoseconds: UInt64(timeoutSeconds * 1_000_000_000),
+            usesAdaptiveFinishTimeout: false
+        )
         session.start(onPartialText: { _ in })
 
         let chunkSize = 6400 // 200ms slices
@@ -407,10 +421,12 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
 
     public init(
         config: ASRConfig,
-        finishTimeoutNanoseconds: UInt64 = 6_000_000_000
+        finishTimeoutNanoseconds: UInt64 = 6_000_000_000,
+        usesAdaptiveFinishTimeout: Bool = false
     ) {
         self.config = config
         self.finishTimeoutNanoseconds = finishTimeoutNanoseconds
+        self.usesAdaptiveFinishTimeout = usesAdaptiveFinishTimeout
         self.session = Self.sharedSession
     }
 
@@ -486,6 +502,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         let frame = DoubaoProtocol.makeAudioFrame(pcmData: pcmData, isFinal: false)
         let shouldEnqueue: Bool = lock.withLock {
             guard !isClosed && !isFinished else { return false }
+            audioBytesReceived += pcmData.count
             return true
         }
         guard shouldEnqueue else { return }
@@ -494,7 +511,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
 
     public func finish(finalPCM: Data) async throws -> String {
         let preflightError: Error? = lock.withLock {
-            if let err = lastError, latestText.isEmpty {
+            if let err = lastError {
                 return err
             }
             return nil
@@ -503,29 +520,56 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
             throw err
         }
 
-        let (alreadyClosed, existingText): (Bool, String) = lock.withLock {
+        let (alreadyClosed, existingText, closedError, finalTextReceived): (Bool, String, Error?, Bool) = lock.withLock {
             if isClosed {
-                return (true, latestText)
+                return (true, latestText, lastError, hasFinalResponse)
             }
             isFinished = true
-            return (false, latestText)
+            return (false, latestText, nil, hasFinalResponse)
         }
         if alreadyClosed {
+            if let err = closedError {
+                throw err
+            }
             return existingText
+        }
+        if finalTextReceived {
+            complete(with: existingText)
+            return existingText
+        }
+
+        let effectiveFinishTimeout: UInt64
+        if usesAdaptiveFinishTimeout {
+            let durationSeconds = lock.withLock {
+                Double(audioBytesReceived + finalPCM.count) / 32_000.0
+            }
+            let adaptiveSeconds = min(180.0, 10.0 + durationSeconds * 0.5)
+            effectiveFinishTimeout = max(
+                finishTimeoutNanoseconds,
+                UInt64(adaptiveSeconds * 1_000_000_000)
+            )
+        } else {
+            effectiveFinishTimeout = finishTimeoutNanoseconds
         }
 
         let finalFrame = DoubaoProtocol.makeAudioFrame(pcmData: finalPCM, isFinal: true)
         frameSender.enqueueFinal(finalFrame)
 
+        enum FinishRaceResult {
+            case text(String)
+            case timeout
+            case abandoned
+        }
+
         // Wait for final server response with timeout
-        return try await withThrowingTaskGroup(of: String.self) { group in
+        return try await withThrowingTaskGroup(of: FinishRaceResult.self) { group in
             defer {
                 group.cancelAll()
                 self.cleanupSocket()
             }
 
             group.addTask {
-                try await withTaskCancellationHandler(
+                let text = try await withTaskCancellationHandler(
                     operation: {
                         try await withCheckedThrowingContinuation { continuation in
                             enum ImmediateOutcome {
@@ -535,7 +579,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
                             }
                             let outcome: ImmediateOutcome = self.lock.withLock {
                                 if self.isClosed {
-                                    if let err = self.lastError, self.latestText.isEmpty {
+                                    if let err = self.lastError {
                                         return .throwError(err)
                                     }
                                     return .returnText(self.latestText)
@@ -557,22 +601,58 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
                         self.cancelPendingContinuationIfNeeded()
                     }
                 )
+                return .text(text)
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: self.finishTimeoutNanoseconds)
-                let text = self.lock.withLock { self.latestText }
-                if !text.isEmpty {
-                    return text
+                do {
+                    try await Task.sleep(nanoseconds: effectiveFinishTimeout)
+                } catch {
+                    return .abandoned
                 }
-                throw ASRError.timeout
+                let outcome: (didTimeOut: Bool, continuation: CheckedContinuation<String, Error>?) = self.lock.withLock {
+                    guard !self.isClosed else { return (false, nil) }
+                    self.isClosed = true
+                    self.lastError = ASRError.timeout
+                    let cont = self.finishContinuation
+                    self.finishContinuation = nil
+                    return (true, cont)
+                }
+                guard outcome.didTimeOut else {
+                    // Another path closed the session concurrently. Wait cooperatively so the
+                    // result task can deliver its text or error.
+                    while !Task.isCancelled {
+                        do {
+                            try await Task.sleep(nanoseconds: 60_000_000_000)
+                        } catch {
+                            break
+                        }
+                    }
+                    return .abandoned
+                }
+                outcome.continuation?.resume(throwing: ASRError.timeout)
+                self.cleanupSocket()
+                return .timeout
             }
-            return try await group.next() ?? ""
+            while let result = try await group.next() {
+                switch result {
+                case .text(let text):
+                    return text
+                case .timeout:
+                    throw ASRError.timeout
+                case .abandoned:
+                    continue
+                }
+            }
+            throw ASRError.timeout
         }
     }
 
     private func cancelPendingContinuationIfNeeded() {
         let cont: CheckedContinuation<String, Error>? = lock.withLock {
             isClosed = true
+            if lastError == nil {
+                lastError = ASRError.cancelled
+            }
             let c = finishContinuation
             finishContinuation = nil
             return c
@@ -583,6 +663,9 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     public func cancel() {
         lock.lock()
         isClosed = true
+        if lastError == nil {
+            lastError = ASRError.cancelled
+        }
         let cont = finishContinuation
         finishContinuation = nil
         lock.unlock()
@@ -598,10 +681,14 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
             switch result {
             case .failure(let error):
                 self.lock.lock()
+                let alreadyClosed = self.isClosed
+                let finalTextReceived = self.hasFinalResponse
                 let text = self.latestText
-                let finished = self.isFinished
                 self.lock.unlock()
-                if finished && !text.isEmpty {
+                if alreadyClosed {
+                    break
+                }
+                if finalTextReceived {
                     self.complete(with: text)
                 } else {
                     self.fail(with: ASRError.connectionFailed(error.localizedDescription))
@@ -643,6 +730,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
                     lock.lock()
                     let currentText = latestText
                     let finished = isFinished
+                    hasFinalResponse = true
                     lock.unlock()
                     if finished {
                         complete(with: currentText)
@@ -659,9 +747,12 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         }
     }
 
-    private func updateText(_ text: String, isFinal: Bool) {
+    func updateText(_ text: String, isFinal: Bool) {
         lock.lock()
         latestText = text
+        if isFinal {
+            hasFinalResponse = true
+        }
         let callback = onPartialText
         let finished = isFinished
         lock.unlock()
@@ -686,7 +777,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         cleanupSocket()
     }
 
-    private func fail(with error: Error) {
+    func fail(with error: Error) {
         lock.lock()
         if isClosed {
             lock.unlock()
@@ -694,16 +785,11 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         }
         isClosed = true
         lastError = error
-        let text = latestText
         let cont = finishContinuation
         finishContinuation = nil
         lock.unlock()
 
-        if !text.isEmpty {
-            cont?.resume(returning: text)
-        } else {
-            cont?.resume(throwing: error)
-        }
+        cont?.resume(throwing: error)
         cleanupSocket()
     }
 

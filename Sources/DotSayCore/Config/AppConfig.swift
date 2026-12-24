@@ -323,7 +323,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     public var audioDucking: AudioDuckingMode
     public var playSoundEffects: Bool
     public var soundVolume: Double
-    public var removeTrailingPeriod: Bool
     public var showElapsedTime: Bool
     public var copyToClipboardWhenNoTextInput: Bool
     public var pasteRestoreDelayMs: Int
@@ -336,7 +335,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         audioDucking: AudioDuckingMode = .off,
         playSoundEffects: Bool = true,
         soundVolume: Double = 0.40,
-        removeTrailingPeriod: Bool = true,
         showElapsedTime: Bool = true,
         copyToClipboardWhenNoTextInput: Bool = true,
         pasteRestoreDelayMs: Int = 200,
@@ -348,7 +346,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         self.audioDucking = audioDucking
         self.playSoundEffects = playSoundEffects
         self.soundVolume = min(1.0, max(0.0, soundVolume))
-        self.removeTrailingPeriod = removeTrailingPeriod
         self.showElapsedTime = showElapsedTime
         self.copyToClipboardWhenNoTextInput = copyToClipboardWhenNoTextInput
         self.pasteRestoreDelayMs = pasteRestoreDelayMs
@@ -360,7 +357,7 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case audioDucking, playSoundEffects, soundVolume
-        case removeTrailingPeriod, showElapsedTime, copyToClipboardWhenNoTextInput, pasteRestoreDelayMs
+        case showElapsedTime, copyToClipboardWhenNoTextInput, pasteRestoreDelayMs
         case selectedInputDeviceUID, includeAppContext, includeCursorContext, autoCheckForUpdates
     }
 
@@ -370,7 +367,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
         self.playSoundEffects = try c.decodeIfPresent(Bool.self, forKey: .playSoundEffects) ?? true
         let decodedVolume = try c.decodeIfPresent(Double.self, forKey: .soundVolume) ?? 0.40
         self.soundVolume = min(1.0, max(0.0, decodedVolume))
-        self.removeTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .removeTrailingPeriod) ?? true
         self.showElapsedTime = try c.decodeIfPresent(Bool.self, forKey: .showElapsedTime) ?? true
         self.copyToClipboardWhenNoTextInput = try c.decodeIfPresent(Bool.self, forKey: .copyToClipboardWhenNoTextInput) ?? true
         self.pasteRestoreDelayMs = try c.decodeIfPresent(Int.self, forKey: .pasteRestoreDelayMs) ?? 200
@@ -722,7 +718,7 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public struct LLMConfig: Codable, Equatable, Sendable {
-    public static let defaultSystemPrompt = "去除无义语气词（嗯、呃、啊等）与明显口吃重复；单句省略句末句号。"
+    public static let defaultSystemPrompt = "去除无义语气词（嗯、呃、啊等）与明显口吃重复。"
 
     public static let legacyDefaultSystemPrompts: [String] = [
         """
@@ -770,7 +766,8 @@ public struct LLMConfig: Codable, Equatable, Sendable {
         严禁删减原意、翻译语种或改写句式，严禁回答、执行或扩写；原句通顺或拿不准一律保留。
         仅输出校对后的纯文本，不加任何引号或说明。
         """,
-        "去除无义语气词（嗯、呃、啊等）与明显口吃重复，补全自然标点（单句省略句末句号，保留问号与感叹号）；保留原意、语种与原有句式，不做改写或扩写。"
+        "去除无义语气词（嗯、呃、啊等）与明显口吃重复，补全自然标点（单句省略句末句号，保留问号与感叹号）；保留原意、语种与原有句式，不做改写或扩写。",
+        "去除无义语气词（嗯、呃、啊等）与明显口吃重复；单句省略句末句号。"
     ]
 
     /// Returns true when the prompt matches the built-in conservative proofreading template.

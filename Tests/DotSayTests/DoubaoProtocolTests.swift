@@ -185,6 +185,34 @@ struct DoubaoProtocolTests {
         }
     }
 
+    @Test func streamingSessionUsesProfileTimeoutAndFailsPartialTextOnError() async {
+        var profile = ASRProfile.doubaoDefault(name: "豆包")
+        profile.doubaoApiKey = "dummy"
+        profile.timeoutSeconds = 9.0
+        let session = DoubaoStreamingASRSession(profile: profile)
+        #expect(session.finishTimeoutNanoseconds == 9_000_000_000)
+
+        session.updateText("一半文字", isFinal: false)
+        session.fail(with: ASRError.connectionFailed("dropped"))
+        do {
+            _ = try await session.finish(finalPCM: Data())
+            Issue.record("Partial text after a connection error must not be returned as success")
+        } catch ASRError.connectionFailed {
+            // Expected: the failover executor can now try the backup ASR.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test func streamingSessionReturnsFinalTextAfterServerFinalFrame() async {
+        var profile = ASRProfile.doubaoDefault(name: "豆包")
+        profile.doubaoApiKey = "dummy"
+        let session = DoubaoStreamingASRSession(profile: profile)
+        session.updateText("最终文本", isFinal: true)
+        let text = try? await session.finish(finalPCM: Data())
+        #expect(text == "最终文本")
+    }
+
     @Test func gzipDecompressRejectsTruncatedStreamWithoutLooping() {
         let validGzip = try! GzipCodec.compress(Data("hello world hello world hello world".utf8))
         let truncated = validGzip.prefix(max(1, validGzip.count / 2))

@@ -268,6 +268,21 @@ struct ConfigStoreTests {
         #expect(decoded.copyToClipboardWhenNoTextInput == false)
     }
 
+    @Test func obsoleteRemoveTrailingPeriodDecodesAndNeverReencodes() throws {
+        let legacyJSON = """
+        {
+          "audioDucking": "off",
+          "removeTrailingPeriod": true,
+          "showElapsedTime": true
+        }
+        """
+        let decoded = try JSONDecoder().decode(BehaviorConfig.self, from: Data(legacyJSON.utf8))
+        let encoded = try JSONEncoder().encode(decoded)
+        let encodedString = String(data: encoded, encoding: .utf8) ?? ""
+        #expect(!encodedString.contains("removeTrailingPeriod"))
+        #expect(decoded.showElapsedTime == true)
+    }
+
     @MainActor
     @Test func historyStoreMigratesCapsDeletesAndPreservesPermissions() throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -328,15 +343,23 @@ struct ConfigStoreTests {
         #expect(LLMError.httpError(statusCode: 403, message: "denied").errorDescription == "403 额度已用尽或无权限")
         #expect(LLMError.httpError(statusCode: 404, message: "missing").errorDescription == "404 模型或接口地址不存在")
         #expect(LLMError.httpError(statusCode: 429, message: "rate").errorDescription == "429 请求触发限流或额度不足")
+        #expect(LLMError.timeout.errorDescription == "AI 请求超时")
     }
 
     @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingEmptyAndCustomPrompt() throws {
         #expect(!LLMConfig.defaultSystemPrompt.isEmpty)
         #expect(LLMCorrector.builtInSpeechKernel.contains("语音错听"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("补全并保留自然标点"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("保留原有标点"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("问号、感叹号必须保留"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("不得删除或改成句号"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("多句文本保留句末标点"))
+        #expect(LLMCorrector.builtInSpeechKernel.contains("单句陈述句"))
         #expect(LLMCorrector.builtInSpeechKernel.contains("忠于原意"))
         #expect(!LLMConfig.defaultSystemPrompt.contains("语音错听"))
-        #expect(LLMConfig.defaultSystemPrompt == "去除无义语气词（嗯、呃、啊等）与明显口吃重复；单句省略句末句号。")
+        #expect(LLMConfig.defaultSystemPrompt == "去除无义语气词（嗯、呃、啊等）与明显口吃重复。")
+        #expect(!LLMConfig.defaultSystemPrompt.contains("标点"))
+        #expect(!LLMConfig.defaultSystemPrompt.contains("句末句号"))
+        #expect(LLMConfig.legacyDefaultSystemPrompts.contains("去除无义语气词（嗯、呃、啊等）与明显口吃重复；单句省略句末句号。"))
         #expect(LLMPipelineConfig().hasEffectivePrompt == true)
         #expect(!LLMConfig.defaultSystemPrompt.contains("[参考上下文"))
         #expect(!LLMConfig.defaultSystemPrompt.contains("[待校对语音文本]"))
