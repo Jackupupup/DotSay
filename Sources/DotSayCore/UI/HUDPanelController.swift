@@ -13,7 +13,6 @@ public enum HUDContentState: Equatable {
     case recording(mode: RecordingMode)
     case processing(stage: String)
     case toast(message: String, style: HUDToastStyle)
-    case actionToast(message: String, actionIcon: String, actionTooltip: String)
 
     var kindKey: String {
         switch self {
@@ -25,7 +24,6 @@ public enum HUDContentState: Equatable {
             case .warning: return "warn"
             case .error: return "err"
             }
-        case .actionToast: return "act-toast"
         }
     }
 }
@@ -37,9 +35,8 @@ enum HUDMetrics {
     static let horizontalPadding: CGFloat = 30 // 15 left + 15 right
     static let maxTextWidth: CGFloat = 176
     static let maxToastWidth: CGFloat = 460
-    static let maxActionToastWidth: CGFloat = 620
+    static let maxPillWidth: CGFloat = 620
     static let toastChromeWidth: CGFloat = 60 // 30 padding + icon + spacing + kerning margin
-    static let actionToastChromeWidth: CGFloat = 98 // 30 padding + icon + 2×8 spacing + 22 undo button + kerning margin
     static let textFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
 
     static func measureTextWidth(_ text: String) -> CGFloat {
@@ -51,7 +48,7 @@ enum HUDMetrics {
         for content: HUDContentState,
         measuredTextWidth: CGFloat,
         hasText: Bool,
-        maxWidth: CGFloat = maxActionToastWidth
+        maxWidth: CGFloat = maxPillWidth
     ) -> CGFloat {
         switch content {
         case .recording:
@@ -64,8 +61,6 @@ enum HUDMetrics {
             return max(96, min(220, measureTextWidth(stage) + 56))
         case .toast(let message, _):
             return max(82, min(min(maxToastWidth, maxWidth), measureTextWidth(message) + toastChromeWidth))
-        case .actionToast(let message, _, _):
-            return max(120, min(min(maxActionToastWidth, maxWidth), measureTextWidth(message) + actionToastChromeWidth))
         }
     }
 }
@@ -144,8 +139,7 @@ public final class HUDViewModel: ObservableObject {
     @Published public var measuredTextWidth: CGFloat = 0.0
     @Published public var animatedPillWidth: CGFloat = 78.0
     @Published public var animatedScrollOffset: CGFloat = 0.0
-    public var onToastAction: (() -> Void)?
-    public var maxAvailablePillWidth: CGFloat = HUDMetrics.maxActionToastWidth
+    public var maxAvailablePillWidth: CGFloat = HUDMetrics.maxPillWidth
 
     private var rawLevel: Float = 0.0
     private var textWindow = HUDStreamingTextWindow(maxTextWidth: HUDMetrics.maxTextWidth)
@@ -357,31 +351,6 @@ private struct SpokenlyFlowCapsuleView: View {
             .id(viewModel.content.kindKey)
             .transition(.opacity)
 
-        case .actionToast(let message, let actionIcon, let actionTooltip):
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.20, green: 0.84, blue: 0.36))
-                Text(message)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.94))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-                Button {
-                    viewModel.onToastAction?()
-                } label: {
-                    Image(systemName: actionIcon)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.white.opacity(0.16)))
-                }
-                .buttonStyle(.plain)
-                .help(actionTooltip)
-            }
-            .id(viewModel.content.kindKey)
-            .transition(.opacity)
         }
     }
 }
@@ -493,19 +462,6 @@ private struct FlowingBorderOverlay: View {
                 coreWidth: 1.0
             )
 
-        case .actionToast:
-            let rim = Color(red: 0.20, green: 0.84, blue: 0.36).opacity(0.40)
-            let gradient = AngularGradient(
-                colors: [rim, rim],
-                center: .center
-            )
-            return BorderStyle(
-                gradient: gradient,
-                bloomWidth: 1.4,
-                bloomRadius: 1.5,
-                bloomOpacity: 0.18,
-                coreWidth: 1.0
-            )
         }
     }
 }
@@ -614,7 +570,6 @@ public final class HUDPanelController {
 
     public func showRecording(mode: RecordingMode) {
         cancelScheduledHide()
-        viewModel.onToastAction = nil
         panel?.ignoresMouseEvents = true
         if case .recording = viewModel.content, viewModel.isRendered {
             withAnimation(.easeInOut(duration: 0.16)) {
@@ -625,7 +580,7 @@ public final class HUDPanelController {
         } else {
             viewModel.resetLiveMetrics()
             viewModel.content = .recording(mode: mode)
-            presentPanel(snapWidth: true, interactive: false)
+            presentPanel(snapWidth: true)
         }
     }
 
@@ -641,13 +596,12 @@ public final class HUDPanelController {
 
     public func showProcessing(stage: String) {
         cancelScheduledHide()
-        viewModel.onToastAction = nil
         panel?.ignoresMouseEvents = true
         let wasRendered = viewModel.isRendered
         withAnimation(.easeInOut(duration: 0.16)) {
             viewModel.content = .processing(stage: stage)
         }
-        presentPanel(snapWidth: !wasRendered, interactive: false)
+        presentPanel(snapWidth: !wasRendered)
     }
 
     public func showToast(_ message: String, isWarning: Bool = false, duration: TimeInterval = 1.4) {
@@ -656,49 +610,14 @@ public final class HUDPanelController {
 
     public func showToast(_ message: String, style: HUDToastStyle, duration: TimeInterval = 1.4) {
         cancelScheduledHide()
-        viewModel.onToastAction = nil
         panel?.ignoresMouseEvents = true
         let wasRendered = viewModel.isRendered
         withAnimation(.easeInOut(duration: 0.16)) {
             viewModel.content = .toast(message: message, style: style)
         }
-        presentPanel(snapWidth: !wasRendered, interactive: false)
+        presentPanel(snapWidth: !wasRendered)
         hideTask = Task { @MainActor [weak self] in
             let ns = UInt64(max(0.4, duration) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: ns)
-            if !Task.isCancelled {
-                self?.hide()
-            }
-        }
-    }
-
-    public func showActionToast(
-        _ message: String,
-        actionIcon: String = "arrow.uturn.backward",
-        actionTooltip: String = "撤回",
-        duration: TimeInterval = 4.5,
-        onAction: @escaping () -> Void
-    ) {
-        cancelScheduledHide()
-        let wasRendered = viewModel.isRendered
-        viewModel.onToastAction = { [weak self] in
-            guard let self = self else { return }
-            self.panel?.ignoresMouseEvents = true
-            self.viewModel.onToastAction = nil
-            self.hideTask?.cancel()
-            self.hideTask = nil
-            onAction()
-        }
-        withAnimation(.easeInOut(duration: 0.16)) {
-            viewModel.content = .actionToast(
-                message: message,
-                actionIcon: actionIcon,
-                actionTooltip: actionTooltip
-            )
-        }
-        presentPanel(snapWidth: !wasRendered, interactive: true)
-        hideTask = Task { @MainActor [weak self] in
-            let ns = UInt64(max(0.8, duration) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: ns)
             if !Task.isCancelled {
                 self?.hide()
@@ -710,7 +629,6 @@ public final class HUDPanelController {
         hideTask?.cancel()
         hideTask = nil
         dismissTask?.cancel()
-        viewModel.onToastAction = nil
         panel?.ignoresMouseEvents = true
 
         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
@@ -734,7 +652,7 @@ public final class HUDPanelController {
         dismissTask = nil
     }
 
-    private func presentPanel(snapWidth: Bool, interactive: Bool = false) {
+    private func presentPanel(snapWidth: Bool) {
         if panel == nil {
             let hosting = FirstMouseHostingView(rootView: SpokenlyFlowCapsuleView(viewModel: viewModel))
             hosting.frame = NSRect(x: 0, y: 0, width: HUDMetrics.canvasWidth, height: HUDMetrics.canvasHeight)
@@ -752,14 +670,14 @@ public final class HUDPanelController {
             p.hasShadow = false
             p.level = .statusBar
             p.becomesKeyOnlyIfNeeded = true
-            p.ignoresMouseEvents = !interactive
+            p.ignoresMouseEvents = true
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
             p.contentView = hosting
             self.panel = p
         }
 
         guard let panel = panel else { return }
-        panel.ignoresMouseEvents = !interactive
+        panel.ignoresMouseEvents = true
         repositionBottomCenter(panel)
 
         let wasRendered = viewModel.isRendered
@@ -783,7 +701,7 @@ public final class HUDPanelController {
             ?? NSScreen.main
         guard let targetScreen = targetScreen else { return }
         let visible = targetScreen.visibleFrame
-        viewModel.maxAvailablePillWidth = min(HUDMetrics.maxActionToastWidth, max(320, visible.width - 80))
+        viewModel.maxAvailablePillWidth = min(HUDMetrics.maxPillWidth, max(320, visible.width - 80))
         let x = visible.midX - HUDMetrics.canvasWidth / 2
         let y = visible.minY + 12
         panel.setFrame(

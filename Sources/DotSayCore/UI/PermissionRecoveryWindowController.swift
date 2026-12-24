@@ -177,7 +177,7 @@ private struct PermissionRecoveryView: View {
 
                     permissionRow(
                         title: "辅助功能",
-                        subtitle: "用于自动粘贴转写结果与改词收录",
+                        subtitle: "用于自动粘贴转写结果",
                         granted: vm.axGranted,
                         actionTitle: "前往设置"
                     ) {

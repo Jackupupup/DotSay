@@ -23,11 +23,6 @@ public final class GlobalInputMonitor {
     public var onPressUp: ((TriggerSource) -> Void)?
     public var onCancel: (() -> Void)?
     public var onChordedKey: (() -> Void)?
-    public var onReturnKeyDown: (() -> Void)?
-    public var onTypingActivity: (() -> Void)?
-    public var onCursorNavigation: (() -> Void)?
-
-    private static let cursorNavigationKeyCodes: Set<UInt16> = [123, 124, 125, 126, 115, 119, 116, 121]
     public var onTapStatusChanged: ((TapMode) -> Void)?
 
     public private(set) var tapMode: TapMode = .stopped
@@ -340,24 +335,9 @@ public final class GlobalInputMonitor {
             return Unmanaged.passUnretained(event)
         }
 
-        // Escape cancels active recording/processing; Return/Enter/Tab notifies post-paste edit learner (never swallowed)
+        // Escape cancels active recording/processing (never swallowed on key up)
         if type == .keyDown || type == .keyUp {
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-            if type == .keyDown && !busy && (keyCode == 36 || keyCode == 76 || keyCode == 48) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onReturnKeyDown?()
-                }
-            } else if type == .keyUp && !busy && keyCode != 53 && keyCode != 36 && keyCode != 76 && keyCode != 48 {
-                if Self.cursorNavigationKeyCodes.contains(keyCode) {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onCursorNavigation?()
-                    }
-                } else {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onTypingActivity?()
-                    }
-                }
-            }
             if keyCode == 53 {
                 if type == .keyDown && busy {
                     stateLock.lock()

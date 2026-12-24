@@ -136,7 +136,6 @@ public enum ActiveContextReader {
         var cleaned = String(String.UnicodeScalarView(scalars))
             .replacingOccurrences(of: "[待校对语音文本]", with: " ")
             .replacingOccurrences(of: "[参考上下文", with: " ")
-            .replacingOccurrences(of: "[可能相关的个人常用词", with: " ")
 
         if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""

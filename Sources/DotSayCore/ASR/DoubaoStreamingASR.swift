@@ -37,29 +37,15 @@ public enum DoubaoProtocol {
         enablePunctuation: Bool = true,
         showUtterances: Bool = true,
         resultType: String = "full",
-        hotwords: [String] = [],
         useGzip: Bool = false
     ) throws -> Data {
-        var requestBody: [String: Any] = [
+        let requestBody: [String: Any] = [
             "model_name": modelName,
             "enable_itn": enableITN,
             "enable_punc": enablePunctuation,
             "show_utterances": showUtterances,
             "result_type": resultType
         ]
-
-        let sanitizedHotwords = sanitizeHotwords(hotwords)
-        if !sanitizedHotwords.isEmpty {
-            let contextObj: [String: Any] = [
-                "hotwords": sanitizedHotwords.map { ["word": $0] }
-            ]
-            if let contextData = try? JSONSerialization.data(withJSONObject: contextObj, options: [.sortedKeys]),
-               let contextString = String(data: contextData, encoding: .utf8) {
-                requestBody["corpus"] = [
-                    "context": contextString
-                ]
-            }
-        }
 
         let body: [String: Any] = [
             "user": ["uid": uid],
@@ -206,23 +192,6 @@ public enum DoubaoProtocol {
             }
         }
         return ""
-    }
-
-    public static func sanitizeHotwords(_ words: [String], maxCount: Int = 50) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for raw in words {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.count <= 40 else { continue }
-            let key = trimmed.lowercased()
-            if seen.insert(key).inserted {
-                result.append(trimmed)
-                if result.count >= maxCount {
-                    break
-                }
-            }
-        }
-        return result
     }
 
     private static func appendUInt32BE(_ data: inout Data, _ value: UInt32) {
@@ -399,7 +368,6 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     }()
 
     private let config: ASRConfig
-    private let hotwords: [String]
     private let finishTimeoutNanoseconds: UInt64
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
@@ -413,18 +381,17 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     private var onPartialText: ((String) -> Void)?
     private var finishContinuation: CheckedContinuation<String, Error>?
 
-    public convenience init(profile: ASRProfile, hotwords: [String] = []) {
-        self.init(config: profile.toLegacyASRConfig(), hotwords: hotwords)
+    public convenience init(profile: ASRProfile) {
+        self.init(config: profile.toLegacyASRConfig())
     }
 
     /// Replays already-recorded 16kHz PCM audio through Doubao streaming ASR (used for fallback backups).
     public static func transcribeBufferedPCM(
         _ pcmData: Data,
-        profile: ASRProfile,
-        hotwords: [String] = []
+        profile: ASRProfile
     ) async throws -> String {
         guard !pcmData.isEmpty else { return "" }
-        let session = DoubaoStreamingASRSession(profile: profile, hotwords: hotwords)
+        let session = DoubaoStreamingASRSession(profile: profile)
         session.start(onPartialText: { _ in })
 
         let chunkSize = 6400 // 200ms slices
@@ -440,11 +407,9 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
 
     public init(
         config: ASRConfig,
-        hotwords: [String] = [],
         finishTimeoutNanoseconds: UInt64 = 6_000_000_000
     ) {
         self.config = config
-        self.hotwords = DoubaoProtocol.sanitizeHotwords(hotwords)
         self.finishTimeoutNanoseconds = finishTimeoutNanoseconds
         self.session = Self.sharedSession
     }
@@ -473,7 +438,7 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
 
         let initFrame: Data
         do {
-            initFrame = try DoubaoProtocol.makeFullClientRequest(hotwords: hotwords)
+            initFrame = try DoubaoProtocol.makeFullClientRequest()
         } catch {
             fail(with: ASRError.connectionFailed(error.localizedDescription))
             return

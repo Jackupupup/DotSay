@@ -114,9 +114,9 @@ struct ConfigStoreTests {
         #expect(AudioDuckingMode.duck20.displayName == "降低音量")
     }
 
-    @Test func newBehaviorAndDictionaryFieldsPersistAndDefaultCleanly() throws {
+    @Test func newBehaviorFieldsPersistAndDefaultCleanly() throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DotSayTests-Dict-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("DotSayTests-Behavior-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let configURL = tempDir.appendingPathComponent("config.json", isDirectory: false)
@@ -125,21 +125,12 @@ struct ConfigStoreTests {
             cfg.behavior.selectedInputDeviceUID = "BuiltInMicDevice"
             cfg.behavior.includeAppContext = false
             cfg.behavior.includeCursorContext = true
-            cfg.dictionary.autoLearnEnabled = true
-            cfg.dictionary.rules = [
-                WordReplacementRule(source: "dsay", target: "DotSay", enabled: true, autoLearned: true)
-            ]
         }
 
         let reloaded = ConfigStore(fileURL: configURL)
         #expect(reloaded.config.behavior.selectedInputDeviceUID == "BuiltInMicDevice")
         #expect(reloaded.config.behavior.includeAppContext == false)
         #expect(reloaded.config.behavior.includeCursorContext == true)
-        #expect(reloaded.config.dictionary.autoLearnEnabled == true)
-        #expect(reloaded.config.dictionary.rules.count == 1)
-        #expect(reloaded.config.dictionary.rules[0].source == "dsay")
-        #expect(reloaded.config.dictionary.rules[0].target == "DotSay")
-        #expect(reloaded.config.dictionary.rules[0].autoLearned == true)
     }
 
     @Test func mouseTriggerButtonRoundTripNormalizationAndSafety() throws {

@@ -381,322 +381,6 @@ public struct BehaviorConfig: Codable, Equatable, Sendable {
     }
 }
 
-public enum PhoneticSensitivity: String, Codable, CaseIterable, Identifiable, Sendable {
-    case strict
-    case balanced
-    case relaxed
-
-    public var id: String { rawValue }
-
-    public init(from decoder: Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = PhoneticSensitivity(rawValue: raw) ?? .balanced
-    }
-
-    public var threshold: Double {
-        switch self {
-        case .strict: return 0.90
-        case .balanced: return 0.85
-        case .relaxed: return 0.78
-        }
-    }
-
-    public var displayName: String {
-        switch self {
-        case .strict: return "严格（防误伤）"
-        case .balanced: return "均衡（推荐）"
-        case .relaxed: return "宽松（高召回）"
-        }
-    }
-
-    public var shortName: String {
-        switch self {
-        case .strict: return "严格"
-        case .balanced: return "均衡"
-        case .relaxed: return "宽松"
-        }
-    }
-}
-
-public struct PendingAutoLearnCandidate: Codable, Equatable, Identifiable, Sendable {
-    public var id: UUID
-    public var source: String
-    public var target: String
-    public var count: Int
-    public var lastSeenAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        source: String,
-        target: String,
-        count: Int = 1,
-        lastSeenAt: Date = Date()
-    ) {
-        self.id = id
-        self.source = source
-        self.target = target
-        self.count = max(1, count)
-        self.lastSeenAt = lastSeenAt
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, source, target, count, lastSeenAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.source = try c.decode(String.self, forKey: .source)
-        self.target = try c.decode(String.self, forKey: .target)
-        self.count = max(1, try c.decodeIfPresent(Int.self, forKey: .count) ?? 1)
-        self.lastSeenAt = try c.decodeIfPresent(Date.self, forKey: .lastSeenAt) ?? Date()
-    }
-}
-
-public struct SuppressedAutoLearnEntry: Codable, Equatable, Identifiable, Sendable {
-    public var id: UUID
-    public var source: String
-    public var target: String
-    public var createdAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        source: String,
-        target: String,
-        createdAt: Date = Date()
-    ) {
-        self.id = id
-        self.source = source
-        self.target = target
-        self.createdAt = createdAt
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, source, target, createdAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.source = try c.decode(String.self, forKey: .source)
-        self.target = try c.decode(String.self, forKey: .target)
-        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
-    }
-}
-
-public struct VocabularyEntry: Codable, Equatable, Identifiable, Sendable {
-    public var id: UUID
-    public var word: String
-    public var aliases: [String]
-    public var contextOnlyAliases: [String]
-    public var excludeContexts: [String]
-    public var enabled: Bool
-    public var phoneticEnabled: Bool
-    public var autoLearned: Bool
-    public var createdAt: Date?
-    public var hitCount: Int
-    public var lastUsedAt: Date?
-    public var revertCount: Int
-
-    public init(
-        id: UUID = UUID(),
-        word: String,
-        aliases: [String] = [],
-        contextOnlyAliases: [String] = [],
-        excludeContexts: [String] = [],
-        enabled: Bool = true,
-        phoneticEnabled: Bool = true,
-        autoLearned: Bool = false,
-        createdAt: Date? = Date(),
-        hitCount: Int = 0,
-        lastUsedAt: Date? = nil,
-        revertCount: Int = 0
-    ) {
-        self.id = id
-        self.word = word
-        self.aliases = aliases
-        self.contextOnlyAliases = contextOnlyAliases
-        self.excludeContexts = excludeContexts
-        self.enabled = enabled
-        self.phoneticEnabled = phoneticEnabled
-        self.autoLearned = autoLearned
-        self.createdAt = createdAt
-        self.hitCount = max(0, hitCount)
-        self.lastUsedAt = lastUsedAt
-        self.revertCount = max(0, revertCount)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, word, aliases, contextOnlyAliases, excludeContexts, enabled, phoneticEnabled, autoLearned, createdAt
-        case hitCount, lastUsedAt, revertCount
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.word = try c.decode(String.self, forKey: .word)
-        self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
-        self.contextOnlyAliases = try c.decodeIfPresent([String].self, forKey: .contextOnlyAliases) ?? []
-        self.excludeContexts = try c.decodeIfPresent([String].self, forKey: .excludeContexts) ?? []
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.phoneticEnabled = try c.decodeIfPresent(Bool.self, forKey: .phoneticEnabled) ?? true
-        self.autoLearned = try c.decodeIfPresent(Bool.self, forKey: .autoLearned) ?? false
-        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
-        self.hitCount = max(0, try c.decodeIfPresent(Int.self, forKey: .hitCount) ?? 0)
-        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
-        self.revertCount = max(0, try c.decodeIfPresent(Int.self, forKey: .revertCount) ?? 0)
-    }
-}
-
-public struct WordReplacementRule: Codable, Equatable, Identifiable, Sendable {
-    public var id: UUID
-    public var source: String
-    public var target: String
-    public var enabled: Bool
-    public var autoLearned: Bool
-    public var caseSensitive: Bool
-    public var isRegex: Bool
-    public var hitCount: Int
-    public var lastUsedAt: Date?
-    public var revertCount: Int
-    public var appBundleIDs: [String]
-    public var appDisplayNames: [String]
-
-    public init(
-        id: UUID = UUID(),
-        source: String,
-        target: String,
-        enabled: Bool = true,
-        autoLearned: Bool = false,
-        caseSensitive: Bool = false,
-        isRegex: Bool = false,
-        hitCount: Int = 0,
-        lastUsedAt: Date? = nil,
-        revertCount: Int = 0,
-        appBundleIDs: [String] = [],
-        appDisplayNames: [String] = []
-    ) {
-        self.id = id
-        self.source = source
-        self.target = target
-        self.enabled = enabled
-        self.autoLearned = autoLearned
-        self.caseSensitive = caseSensitive
-        self.isRegex = isRegex
-        self.hitCount = max(0, hitCount)
-        self.lastUsedAt = lastUsedAt
-        self.revertCount = max(0, revertCount)
-        self.appBundleIDs = appBundleIDs
-        self.appDisplayNames = appDisplayNames
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, source, target, enabled, autoLearned, caseSensitive, isRegex
-        case hitCount, lastUsedAt, revertCount, appBundleIDs, appDisplayNames
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        self.source = try c.decode(String.self, forKey: .source)
-        self.target = try c.decode(String.self, forKey: .target)
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.autoLearned = try c.decodeIfPresent(Bool.self, forKey: .autoLearned) ?? false
-        self.caseSensitive = try c.decodeIfPresent(Bool.self, forKey: .caseSensitive) ?? false
-        self.isRegex = try c.decodeIfPresent(Bool.self, forKey: .isRegex) ?? false
-        self.hitCount = max(0, try c.decodeIfPresent(Int.self, forKey: .hitCount) ?? 0)
-        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
-        self.revertCount = max(0, try c.decodeIfPresent(Int.self, forKey: .revertCount) ?? 0)
-        self.appBundleIDs = try c.decodeIfPresent([String].self, forKey: .appBundleIDs) ?? []
-        self.appDisplayNames = try c.decodeIfPresent([String].self, forKey: .appDisplayNames) ?? []
-    }
-
-    public var sourceVariants: [String] {
-        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        if isRegex {
-            return [trimmed]
-        }
-        return DictionaryTextHelpers.splitVariants(source, caseSensitive: caseSensitive)
-    }
-}
-
-public enum DictionaryTextHelpers {
-    private static let variantSeparators = CharacterSet(charactersIn: ",，|")
-
-    public static func splitVariants(_ raw: String, caseSensitive: Bool = false) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for piece in raw.components(separatedBy: variantSeparators) {
-            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = caseSensitive ? trimmed : trimmed.lowercased()
-            if seen.insert(key).inserted {
-                result.append(trimmed)
-            }
-        }
-        return result
-    }
-
-    public static func splitList(_ raw: String) -> [String] {
-        splitVariants(raw, caseSensitive: false)
-    }
-}
-
-public struct DictionaryConfig: Codable, Equatable, Sendable {
-    public var autoLearnEnabled: Bool
-    public var autoLearnNotificationsEnabled: Bool
-    public var autoLearnRepeatThreshold: Int
-    public var phoneticMatchingEnabled: Bool
-    public var phoneticSensitivity: PhoneticSensitivity
-    public var vocabulary: [VocabularyEntry]
-    public var rules: [WordReplacementRule]
-    public var pendingAutoLearn: [PendingAutoLearnCandidate]
-    public var suppressedAutoLearn: [SuppressedAutoLearnEntry]
-
-    public init(
-        autoLearnEnabled: Bool = true,
-        autoLearnNotificationsEnabled: Bool = true,
-        autoLearnRepeatThreshold: Int = 2,
-        phoneticMatchingEnabled: Bool = true,
-        phoneticSensitivity: PhoneticSensitivity = .balanced,
-        vocabulary: [VocabularyEntry] = [],
-        rules: [WordReplacementRule] = [],
-        pendingAutoLearn: [PendingAutoLearnCandidate] = [],
-        suppressedAutoLearn: [SuppressedAutoLearnEntry] = []
-    ) {
-        self.autoLearnEnabled = autoLearnEnabled
-        self.autoLearnNotificationsEnabled = autoLearnNotificationsEnabled
-        self.autoLearnRepeatThreshold = min(5, max(1, autoLearnRepeatThreshold))
-        self.phoneticMatchingEnabled = phoneticMatchingEnabled
-        self.phoneticSensitivity = phoneticSensitivity
-        self.vocabulary = vocabulary
-        self.rules = rules
-        self.pendingAutoLearn = pendingAutoLearn
-        self.suppressedAutoLearn = suppressedAutoLearn
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case autoLearnEnabled, autoLearnNotificationsEnabled, autoLearnRepeatThreshold
-        case phoneticMatchingEnabled, phoneticSensitivity
-        case vocabulary, rules, pendingAutoLearn, suppressedAutoLearn
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.autoLearnEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLearnEnabled) ?? true
-        self.autoLearnNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLearnNotificationsEnabled) ?? true
-        let decodedRepeat = try c.decodeIfPresent(Int.self, forKey: .autoLearnRepeatThreshold) ?? 2
-        self.autoLearnRepeatThreshold = min(5, max(1, decodedRepeat))
-        self.phoneticMatchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .phoneticMatchingEnabled) ?? true
-        self.phoneticSensitivity = try c.decodeIfPresent(PhoneticSensitivity.self, forKey: .phoneticSensitivity) ?? .balanced
-        self.vocabulary = try c.decodeIfPresent([VocabularyEntry].self, forKey: .vocabulary) ?? []
-        self.rules = try c.decodeIfPresent([WordReplacementRule].self, forKey: .rules) ?? []
-        self.pendingAutoLearn = try c.decodeIfPresent([PendingAutoLearnCandidate].self, forKey: .pendingAutoLearn) ?? []
-        self.suppressedAutoLearn = try c.decodeIfPresent([SuppressedAutoLearnEntry].self, forKey: .suppressedAutoLearn) ?? []
-    }
-}
-
 public enum DoubaoAuthMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case apiKey
     case appAndAccessToken
@@ -1219,14 +903,6 @@ public enum ASRProviderKind: String, Codable, CaseIterable, Identifiable, Sendab
         }
     }
 
-    public var supportsCloudHotwords: Bool {
-        switch self {
-        case .doubaoStreaming, .bailianMultimodal, .openAIWhisper:
-            return true
-        case .deepseekASR, .localSenseVoice:
-            return false
-        }
-    }
 }
 
 public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
@@ -1525,7 +1201,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var behavior: BehaviorConfig
     public var asrProfiles: [ASRProfile]
     public var llmPipeline: LLMPipelineConfig
-    public var dictionary: DictionaryConfig
 
     public init(
         version: Int = 3,
@@ -1533,8 +1208,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         trigger: TriggerConfig = TriggerConfig(),
         behavior: BehaviorConfig = BehaviorConfig(),
         asrProfiles: [ASRProfile] = [.doubaoDefault()],
-        llmPipeline: LLMPipelineConfig = LLMPipelineConfig(),
-        dictionary: DictionaryConfig = DictionaryConfig()
+        llmPipeline: LLMPipelineConfig = LLMPipelineConfig()
     ) {
         self.version = version
         self.hasCompletedOnboarding = hasCompletedOnboarding
@@ -1542,7 +1216,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.behavior = behavior
         self.asrProfiles = asrProfiles
         self.llmPipeline = llmPipeline
-        self.dictionary = dictionary
     }
 
     public var hasAnyValidASRProfile: Bool {
@@ -1565,7 +1238,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case behavior
         case asrProfiles
         case llmPipeline
-        case dictionary
         // Legacy v1 keys for automatic migration
         case asr
         case llm
@@ -1576,7 +1248,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         let decodedVersion = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         self.trigger = try container.decodeIfPresent(TriggerConfig.self, forKey: .trigger) ?? TriggerConfig()
         self.behavior = try container.decodeIfPresent(BehaviorConfig.self, forKey: .behavior) ?? BehaviorConfig()
-        self.dictionary = try container.decodeIfPresent(DictionaryConfig.self, forKey: .dictionary) ?? DictionaryConfig()
 
         if let profiles = try container.decodeIfPresent([ASRProfile].self, forKey: .asrProfiles) {
             self.asrProfiles = profiles
@@ -1652,6 +1323,5 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encode(behavior, forKey: .behavior)
         try container.encode(asrProfiles, forKey: .asrProfiles)
         try container.encode(llmPipeline, forKey: .llmPipeline)
-        try container.encode(dictionary, forKey: .dictionary)
     }
 }

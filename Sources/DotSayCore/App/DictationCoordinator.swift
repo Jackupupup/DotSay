@@ -34,7 +34,6 @@ public final class DictationCoordinator: ObservableObject {
     private let stateMachine: TriggerStateMachine
     private let audioEngine = AudioCaptureEngine()
     private let audioDucker = SystemAudioDucker()
-    private let editLearner = PostPasteEditLearner()
     private let historyURL: URL
 
     private var activeASRSession: StreamingASRSession?
@@ -50,11 +49,6 @@ public final class DictationCoordinator: ObservableObject {
     private var tailStopTask: Task<Void, Never>?
     private var activePipelineTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
-    private var activeLearnSessionID: UUID?
-    private var activeLearnBaseDictionary: DictionaryConfig?
-    private var activeLearnPostDictionary: DictionaryConfig?
-    private var learnJudgeTasks: [UUID: Task<Void, Never>] = [:]
-    private var sessionProcessedKeys: [UUID: (reverts: Set<String>, candidates: Set<String>)] = [:]
     private var cancellables = Set<AnyCancellable>()
 
     private static let tunedHoldThresholdSeconds: TimeInterval = 0.35
@@ -101,12 +95,6 @@ public final class DictationCoordinator: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             wakeObserver = nil
         }
-        editLearner.cancel()
-        for task in learnJudgeTasks.values {
-            task.cancel()
-        }
-        learnJudgeTasks.removeAll()
-        sessionProcessedKeys.removeAll()
         cancelActiveSession(playSound: false, showToast: false)
         LocalSenseVoiceEngine.shared.unloadImmediately()
         duckingDelayTask?.cancel()
@@ -201,15 +189,6 @@ public final class DictationCoordinator: ObservableObject {
         }
         inputMonitor.onChordedKey = { [weak self] in
             self?.handleChordedKey()
-        }
-        inputMonitor.onReturnKeyDown = { [weak self] in
-            self?.editLearner.handleReturnKeyPressed()
-        }
-        inputMonitor.onTypingActivity = { [weak self] in
-            self?.editLearner.handleTypingActivity()
-        }
-        inputMonitor.onCursorNavigation = { [weak self] in
-            self?.editLearner.handleCursorNavigationActivity()
         }
         inputMonitor.onTapStatusChanged = { [weak self] _ in
             DispatchQueue.main.async {
@@ -306,7 +285,6 @@ public final class DictationCoordinator: ObservableObject {
             return
         }
 
-        editLearner.flushAndCancel()
         if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
             AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
         }
@@ -350,9 +328,8 @@ public final class DictationCoordinator: ObservableObject {
         hudController.showRecording(mode: mode)
 
         var streamingSession: StreamingASRSession?
-        let hotwords = activeHotwords(from: configStore.config)
         if let primary = configStore.config.primaryASRProfile, primary.kind == .doubaoStreaming {
-            let doubao = DoubaoStreamingASRSession(profile: primary, hotwords: hotwords)
+            let doubao = DoubaoStreamingASRSession(profile: primary)
             doubao.start { [weak self] partial in
                 self?.hudController.updatePartialText(partial)
             }
@@ -570,14 +547,12 @@ public final class DictationCoordinator: ObservableObject {
         requireProcessingState: Bool
     ) async {
         let cfg = configStore.config
-        let hotwords = activeHotwords(from: cfg)
         do {
             let asrResult = try await ASRFailoverExecutor.execute(
                 profiles: cfg.asrProfiles,
                 fullPCM: fullPCM,
                 remainingPCM: remainingPCM,
                 primaryStreamingSession: streamingSession,
-                hotwords: hotwords,
                 onSwitchingProvider: { [weak self] backupName in
                     Task { @MainActor [weak self] in
                         self?.statusText = "切换 \(backupName)…"
@@ -611,24 +586,17 @@ public final class DictationCoordinator: ObservableObject {
             var usedLLMProviderName: String?
             var llmElapsed: Double?
             var warningMessage: String?
-            var semanticHits: [DictionaryHit] = []
-            var llmEvaluatedHintIDs = Set<UUID>()
 
             if cfg.llmPipeline.enabled {
                 let hasLLM = cfg.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
                 if hasLLM {
                     self.statusText = "AI 润色中"
                     self.hudController.showProcessing(stage: "AI 润色中")
-                    let llmHints = DictionaryPostProcessor.retrieveLLMCandidateHints(
-                        for: asrResult.text,
-                        config: cfg.dictionary
-                    )
                     let llmStart = Date()
                     let llmResult = await LLMCorrector.correctWithFailover(
                         text: asrResult.text,
                         pipeline: cfg.llmPipeline,
                         context: capturedContext,
-                        dictionaryHints: llmHints,
                         onSwitchingProvider: { [weak self] backupName in
                             Task { @MainActor [weak self] in
                                 self?.statusText = "切换 \(backupName)…"
@@ -645,42 +613,13 @@ public final class DictationCoordinator: ObservableObject {
                         if llmResult.didFallback {
                             usedFallback = true
                         }
-                        llmEvaluatedHintIDs = Set(llmHints.map(\.entryID))
-                        semanticHits = DictionaryPostProcessor.detectSemanticHits(
-                            rawText: asrResult.text,
-                            correctedText: finalText,
-                            hints: llmHints
-                        )
                     }
                 }
             }
 
             guard !requireProcessingState || self.stateMachine.state == .processing else { return }
 
-            let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            let dictResult = DictionaryPostProcessor.apply(
-                to: finalText.trimmingCharacters(in: .whitespacesAndNewlines),
-                config: cfg.dictionary,
-                activeAppBundleID: activeBundleID,
-                llmEvaluatedHintIDs: llmEvaluatedHintIDs
-            )
-            finalText = dictResult.text
-            let allAppliedHits = semanticHits + dictResult.hits
-            if !allAppliedHits.isEmpty {
-                configStore.update { nextCfg in
-                    _ = DictionaryAutoLearner.recordHits(allAppliedHits, into: &nextCfg.dictionary)
-                }
-                for hit in allAppliedHits {
-                    DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                        action: .hit,
-                        source: hit.original,
-                        target: hit.replacement,
-                        appBundleID: activeBundleID,
-                        hitKind: hit.kind.rawValue,
-                        entryID: hit.entryID?.uuidString
-                    ))
-                }
-            }
+            finalText = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
 
             self.hasRetryableFailedAudio = false
 
@@ -707,18 +646,6 @@ public final class DictationCoordinator: ObservableObject {
                     )
                     if pasteResult.method == .copiedFallback {
                         didCopyOnly = true
-                    } else if cfg.dictionary.autoLearnEnabled && !pasteResult.text.isEmpty {
-                        self.editLearner.beginObservation(
-                            pastedText: pasteResult.text,
-                            rawASRText: asrResult.text,
-                            appliedHits: allAppliedHits,
-                            onRollbackSession: { [weak self] sid in
-                                self?.rollbackLearnedSession(sessionID: sid)
-                            }
-                        ) { [weak self] observation in
-                            guard let self = self else { return }
-                            self.recordLearnedObservation(observation)
-                        }
                     }
                 }
                 self.historyStore.record(HistoryEntry(
@@ -860,425 +787,6 @@ public final class DictationCoordinator: ObservableObject {
 
     public func clearHistory() {
         historyStore.clear()
-    }
-
-    private func rollbackLearnedSession(sessionID: UUID) {
-        learnJudgeTasks[sessionID]?.cancel()
-        learnJudgeTasks.removeValue(forKey: sessionID)
-        sessionProcessedKeys.removeValue(forKey: sessionID)
-        guard sessionID == activeLearnSessionID,
-              let base = activeLearnBaseDictionary,
-              let post = activeLearnPostDictionary,
-              configStore.config.dictionary == post else {
-            return
-        }
-        activeLearnSessionID = nil
-        activeLearnBaseDictionary = nil
-        activeLearnPostDictionary = nil
-        configStore.update { cfg in
-            cfg.dictionary = base
-        }
-        if !stateMachine.isBusy {
-            hudController.hide()
-        }
-    }
-
-    private func recordSessionProcessedKeys(
-        sessionID: UUID,
-        keys: Set<String>,
-        isRevert: Bool,
-        resetSession: Bool
-    ) {
-        var entry = resetSession
-            ? (reverts: Set<String>(), candidates: Set<String>())
-            : (sessionProcessedKeys[sessionID] ?? (reverts: Set<String>(), candidates: Set<String>()))
-        if isRevert {
-            entry.reverts.formUnion(keys)
-        } else {
-            entry.candidates.formUnion(keys)
-        }
-        sessionProcessedKeys[sessionID] = entry
-        if sessionProcessedKeys.count > 8 {
-            let activeJudgeIDs = Set(learnJudgeTasks.keys)
-            for key in Array(sessionProcessedKeys.keys)
-            where key != sessionID && key != activeLearnSessionID && !activeJudgeIDs.contains(key) {
-                sessionProcessedKeys.removeValue(forKey: key)
-            }
-        }
-    }
-
-    private func recordLearnedObservation(_ observation: PostPasteEditObservationResult) {
-        guard !observation.pairs.isEmpty else { return }
-
-        let currentDict = configStore.config.dictionary
-        let isSameSession = (observation.sessionID == activeLearnSessionID)
-        let canSupersedeSession = observation.supersededPrevious
-            && isSameSession
-            && activeLearnBaseDictionary != nil
-            && activeLearnPostDictionary == currentDict
-
-        let dictForMatching = canSupersedeSession ? (activeLearnBaseDictionary ?? currentDict) : currentDict
-        let priorKeys = canSupersedeSession
-            ? (reverts: Set<String>(), candidates: Set<String>())
-            : (sessionProcessedKeys[observation.sessionID] ?? (reverts: Set<String>(), candidates: Set<String>()))
-
-        let partition = DictionaryAutoLearner.partitionSessionPairs(
-            observation.pairs,
-            appliedHits: observation.appliedHits,
-            config: dictForMatching,
-            alreadyAppliedRevertKeys: priorKeys.reverts,
-            alreadyAppliedCandidateKeys: priorKeys.candidates
-        )
-        let revertPairs = partition.revertPairs
-        let candidatePairs = partition.candidatePairs
-
-        // Negative-feedback reverts are applied synchronously so false-positive self-healing is immediate.
-        if !revertPairs.isEmpty {
-            let revertKeys = Set(revertPairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
-            applyLearnedPairs(
-                observation: observation,
-                pairs: revertPairs,
-                aiApprovedImmediateKeys: [],
-                contextOnlyAliasKeys: [],
-                allowSupersede: canSupersedeSession,
-                isRevertBatch: true,
-                trackedKeys: revertKeys
-            )
-        }
-
-        guard !candidatePairs.isEmpty else { return }
-
-        let candidateAllowSupersede = canSupersedeSession && revertPairs.isEmpty
-        let rawCandidateKeys = Set(candidatePairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
-        let newRawKeys = Set(observation.newlyCommittedPairs.map { DictionaryAutoLearner.pairKey(source: $0.source, target: $0.target) })
-        let fallbackDisplayKeys: Set<String>? = candidateAllowSupersede
-            ? Set(observation.newlyCommittedPairs.map { "\($0.source.lowercased())\u{1F}\($0.target)" })
-            : nil
-
-        let llmPipeline = configStore.config.llmPipeline
-        let hasActiveCloudLLM = llmPipeline.enabled
-            && llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
-
-        if hasActiveCloudLLM {
-            let sessionID = observation.sessionID
-            learnJudgeTasks[sessionID]?.cancel()
-            let judgeCandidates = candidatePairs.map { pair in
-                let rawAliases = observation.rawASRAliases[pair.target.lowercased()] ?? []
-                return DictionaryLearnJudgeCandidate(source: pair.source, target: pair.target, rawASRAliases: rawAliases)
-            }
-            learnJudgeTasks[sessionID] = Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                let judgments = await DictionaryLearnJudge.evaluate(
-                    originalSentence: observation.originalSentence,
-                    editedSentence: observation.editedSentence,
-                    rawASRText: observation.rawASRText,
-                    candidates: judgeCandidates,
-                    pipeline: llmPipeline
-                )
-                guard !Task.isCancelled else { return }
-                self.learnJudgeTasks.removeValue(forKey: sessionID)
-
-                guard self.configStore.config.dictionary.autoLearnEnabled else { return }
-
-                if let judgments = judgments {
-                    self.logLearnJudgments(judgments, observation: observation)
-                    self.recordSessionProcessedKeys(
-                        sessionID: sessionID,
-                        keys: rawCandidateKeys,
-                        isRevert: false,
-                        resetSession: false
-                    )
-                    let approved = judgments.filter { $0.worthLearning && $0.category == .personalTerm }
-                    guard !approved.isEmpty else {
-                        return
-                    }
-                    var approvedPairs: [(source: String, target: String)] = []
-                    var approvedKeys = Set<String>()
-                    var contextOnlyKeys = Set<String>()
-                    var displayKeys = Set<String>()
-                    for item in approved {
-                        let s = item.normalizedSource
-                        let t = item.normalizedTarget
-                        let normKey = DictionaryAutoLearner.pairKey(source: s, target: t)
-                        let rawKey = DictionaryAutoLearner.pairKey(source: item.source, target: item.target)
-                        approvedPairs.append((source: s, target: t))
-                        approvedKeys.insert(normKey)
-                        if newRawKeys.contains(rawKey) {
-                            displayKeys.insert("\(s.lowercased())\u{1F}\(t)")
-                        }
-                        if !item.safeForBlindReplace {
-                            contextOnlyKeys.insert(s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-                        }
-                    }
-                    let allTrackedKeys = rawCandidateKeys.union(approvedKeys)
-                    let displayFilterKeys: Set<String>? = candidateAllowSupersede ? displayKeys : nil
-                    self.applyLearnedPairs(
-                        observation: observation,
-                        pairs: approvedPairs,
-                        aiApprovedImmediateKeys: approvedKeys,
-                        contextOnlyAliasKeys: contextOnlyKeys,
-                        allowSupersede: candidateAllowSupersede,
-                        isRevertBatch: false,
-                        trackedKeys: allTrackedKeys,
-                        displayFilterKeys: displayFilterKeys
-                    )
-                } else {
-                    // Network failure / unparseable response -> conservative offline fallback.
-                    DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                        action: .judgeFallback,
-                        sessionID: observation.sessionID.uuidString,
-                        appName: observation.appName,
-                        appBundleID: observation.appBundleID,
-                        count: candidatePairs.count
-                    ))
-                    self.applyLearnedPairs(
-                        observation: observation,
-                        pairs: candidatePairs,
-                        aiApprovedImmediateKeys: [],
-                        contextOnlyAliasKeys: [],
-                        allowSupersede: candidateAllowSupersede,
-                        isRevertBatch: false,
-                        trackedKeys: rawCandidateKeys,
-                        displayFilterKeys: fallbackDisplayKeys
-                    )
-                }
-            }
-        } else {
-            applyLearnedPairs(
-                observation: observation,
-                pairs: candidatePairs,
-                aiApprovedImmediateKeys: [],
-                contextOnlyAliasKeys: [],
-                allowSupersede: candidateAllowSupersede,
-                isRevertBatch: false,
-                trackedKeys: rawCandidateKeys,
-                displayFilterKeys: fallbackDisplayKeys
-            )
-        }
-    }
-
-    // MARK: - Learning event log
-
-    private func logLearnJudgments(
-        _ judgments: [DictionaryLearnJudgment],
-        observation: PostPasteEditObservationResult
-    ) {
-        for item in judgments {
-            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                action: .judged,
-                source: item.normalizedSource,
-                target: item.normalizedTarget,
-                sessionID: observation.sessionID.uuidString,
-                appName: observation.appName,
-                appBundleID: observation.appBundleID,
-                category: item.category.rawValue,
-                approved: item.worthLearning && item.category == .personalTerm,
-                safeForBlindReplace: item.safeForBlindReplace
-            ))
-        }
-    }
-
-    private func logLearnOutcome(
-        _ outcome: AutoLearnOutcome,
-        observation: PostPasteEditObservationResult
-    ) {
-        let sid = observation.sessionID.uuidString
-        for item in outcome.learnedPairs {
-            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                action: .learned,
-                source: item.source,
-                target: item.target,
-                sessionID: sid,
-                appName: observation.appName,
-                appBundleID: observation.appBundleID,
-                promotedToVocabulary: item.promotedToVocabulary
-            ))
-        }
-        for item in outcome.deferredPairs {
-            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                action: .deferred,
-                source: item.source,
-                target: item.target,
-                sessionID: sid,
-                appName: observation.appName,
-                appBundleID: observation.appBundleID,
-                count: item.count
-            ))
-        }
-        for item in outcome.revertedHits {
-            DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                action: .reverted,
-                source: item.original,
-                target: item.replacement,
-                sessionID: sid,
-                appName: observation.appName,
-                appBundleID: observation.appBundleID
-            ))
-        }
-    }
-
-    private func logUndo(
-        isRevertToast: Bool,
-        itemsToSuppress: [LearnedCorrectionItem],
-        revertedHits: [RevertedHitItem],
-        observation: PostPasteEditObservationResult
-    ) {
-        let sid = observation.sessionID.uuidString
-        if isRevertToast {
-            for item in revertedHits {
-                DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                    action: .revertRestored,
-                    source: item.original,
-                    target: item.replacement,
-                    sessionID: sid,
-                    appName: observation.appName,
-                    appBundleID: observation.appBundleID
-                ))
-            }
-        } else {
-            for item in itemsToSuppress {
-                DictionaryLearnEventLog.shared.record(DictionaryLearnEvent(
-                    action: .undone,
-                    source: item.source,
-                    target: item.target,
-                    sessionID: sid,
-                    appName: observation.appName,
-                    appBundleID: observation.appBundleID,
-                    promotedToVocabulary: item.promotedToVocabulary
-                ))
-            }
-        }
-    }
-
-    private func applyLearnedPairs(
-        observation: PostPasteEditObservationResult,
-        pairs: [(source: String, target: String)],
-        aiApprovedImmediateKeys: Set<String>,
-        contextOnlyAliasKeys: Set<String>,
-        allowSupersede: Bool,
-        isRevertBatch: Bool,
-        trackedKeys: Set<String>,
-        displayFilterKeys: Set<String>? = nil
-    ) {
-        guard !pairs.isEmpty else { return }
-        var capturedOutcome: AutoLearnOutcome?
-        let isSameSession = (observation.sessionID == activeLearnSessionID)
-        let canSupersede = allowSupersede
-            && isSameSession
-            && activeLearnBaseDictionary != nil
-            && activeLearnPostDictionary == configStore.config.dictionary
-
-        let undoBaseSnapshot: DictionaryConfig? = canSupersede ? activeLearnBaseDictionary : nil
-        if !isSameSession {
-            activeLearnSessionID = observation.sessionID
-            activeLearnBaseDictionary = configStore.config.dictionary
-        }
-
-        configStore.update { cfg in
-            if canSupersede, let base = activeLearnBaseDictionary {
-                cfg.dictionary = base
-            }
-            capturedOutcome = DictionaryAutoLearner.recordObservedCorrections(
-                pairs,
-                rawASRAliases: observation.rawASRAliases,
-                appliedHits: observation.appliedHits,
-                sourceBundleID: observation.appBundleID,
-                sourceAppName: observation.appName,
-                aiApprovedImmediateKeys: aiApprovedImmediateKeys,
-                contextOnlyAliasKeys: contextOnlyAliasKeys,
-                into: &cfg.dictionary
-            )
-        }
-        if let outcome = capturedOutcome {
-            logLearnOutcome(outcome, observation: observation)
-        }
-        activeLearnPostDictionary = configStore.config.dictionary
-        recordSessionProcessedKeys(
-            sessionID: observation.sessionID,
-            keys: trackedKeys,
-            isRevert: isRevertBatch,
-            resetSession: canSupersede
-        )
-
-        guard let outcome = capturedOutcome, !stateMachine.isBusy else {
-            return
-        }
-
-        let displayLearned: [LearnedCorrectionItem]
-        if let filterKeys = displayFilterKeys, !filterKeys.isEmpty {
-            let filtered = outcome.learnedPairs.filter {
-                filterKeys.contains("\($0.source.lowercased())\u{1F}\($0.target)")
-            }
-            displayLearned = filtered.isEmpty ? outcome.learnedPairs : filtered
-        } else {
-            displayLearned = outcome.learnedPairs
-        }
-
-        let message: String
-        let tooltip: String
-        let undoToastText: String
-        var isRevertToast = false
-        if let reverted = outcome.revertedHits.first {
-            isRevertToast = true
-            message = "已暂停易误伤纠错：\(reverted.original) → \(reverted.replacement)"
-            tooltip = "撤回本次暂停"
-            undoToastText = "已恢复纠错"
-        } else if let first = displayLearned.first {
-            guard configStore.config.dictionary.autoLearnNotificationsEnabled else {
-                return
-            }
-            if displayLearned.count == 1 {
-                message = first.promotedToVocabulary
-                    ? "已学会：\(first.source) → \(first.target)"
-                    : "已记住：\(first.source) → \(first.target)"
-            } else {
-                message = "已学会 \(displayLearned.count) 处纠错：\(first.source) → \(first.target) 等"
-            }
-            tooltip = "撤回本次自动学习"
-            undoToastText = "已撤回，后续不再自动收录"
-        } else {
-            return
-        }
-
-        let snapshot = undoBaseSnapshot ?? outcome.undoSnapshot
-        let itemsToSuppress = canSupersede ? outcome.learnedPairs : displayLearned
-        hudController.showActionToast(
-            message,
-            actionIcon: "arrow.uturn.backward",
-            actionTooltip: tooltip,
-            duration: 4.5
-        ) { [weak self] in
-            guard let self = self else { return }
-            self.activeLearnSessionID = nil
-            self.activeLearnBaseDictionary = nil
-            self.activeLearnPostDictionary = nil
-            self.sessionProcessedKeys.removeValue(forKey: observation.sessionID)
-            self.configStore.update { cfg in
-                cfg.dictionary.vocabulary = snapshot.vocabulary
-                cfg.dictionary.rules = snapshot.rules
-                cfg.dictionary.pendingAutoLearn = snapshot.pendingAutoLearn
-                if !isRevertToast {
-                    for item in itemsToSuppress {
-                        DictionaryAutoLearner.suppressAutoLearn(
-                            source: item.source,
-                            target: item.target,
-                            in: &cfg.dictionary
-                        )
-                    }
-                }
-            }
-            self.logUndo(
-                isRevertToast: isRevertToast,
-                itemsToSuppress: itemsToSuppress,
-                revertedHits: outcome.revertedHits,
-                observation: observation
-            )
-            self.hudController.showToast(undoToastText, isWarning: false, duration: 1.2)
-        }
-    }
-
-    private func activeHotwords(from cfg: AppConfig) -> [String] {
-        []
     }
 
     private func refreshIdleState() {

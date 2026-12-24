@@ -14,7 +14,6 @@ struct ProviderCatalogTests {
         #expect(localMeta.group == .local)
         #expect(localMeta.defaultKind == .localSenseVoice)
         #expect(localMeta.recommendedModels.first?.modelID == LocalASRModelID.senseVoiceSmall)
-        #expect(ASRProviderKind.localSenseVoice.supportsCloudHotwords == false)
 
         for vendor in ASRVendor.allCases {
             let meta = ProviderCatalog.meta(for: vendor)
