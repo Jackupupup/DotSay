@@ -3,7 +3,6 @@ import Foundation
 public enum VendorRegionGroup: String, CaseIterable, Identifiable, Sendable {
     case local = "本地离线"
     case domestic = "国内主流"
-    case global = "海外主流"
     case custom = "自定义"
 
     public var id: String { rawValue }
@@ -161,7 +160,8 @@ public enum ProviderCatalog {
             defaultBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             hint: "",
             recommendedModels: [
-                PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash", badge: "推荐")
+                PresetModelOption(modelID: "qwen-audio-3.1-asr-flash", displayName: "Qwen-Audio-3.1-ASR-Flash", badge: "推荐"),
+                PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash")
             ],
             isRecommended: true
         ),
@@ -177,53 +177,6 @@ public enum ProviderCatalog {
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "deepseek-asr", displayName: "DeepSeek ASR", badge: "推荐")
-            ]
-        ),
-        ASRVendorMeta(
-            vendor: .siliconflow,
-            group: .domestic,
-            title: "硅基流动",
-            shortBadge: "硅基流动",
-            subtitle: "SenseVoice · 国内直连",
-            sfSymbol: "waveform.badge.mic",
-            defaultKind: .openAIWhisper,
-            defaultBaseURL: "https://api.siliconflow.cn/v1",
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "FunAudioLLM/SenseVoiceSmall", displayName: "SenseVoice Small", badge: "推荐"),
-                PresetModelOption(modelID: "TeleAI/TeleSpeechASR", displayName: "TeleSpeech ASR")
-            ]
-        ),
-        // 海外主流
-        ASRVendorMeta(
-            vendor: .openai,
-            group: .global,
-            title: "OpenAI",
-            shortBadge: "OpenAI",
-            subtitle: "Whisper / GPT-4o 转写",
-            sfSymbol: "sparkles",
-            defaultKind: .openAIWhisper,
-            defaultBaseURL: "https://api.openai.com/v1",
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "gpt-4o-mini-transcribe", displayName: "GPT-4o Mini Transcribe", badge: "推荐"),
-                PresetModelOption(modelID: "gpt-4o-transcribe", displayName: "GPT-4o Transcribe"),
-                PresetModelOption(modelID: "whisper-1", displayName: "Whisper-1")
-            ]
-        ),
-        ASRVendorMeta(
-            vendor: .groq,
-            group: .global,
-            title: "Groq",
-            shortBadge: "Groq",
-            subtitle: "海外超低延迟 Whisper",
-            sfSymbol: "bolt.fill",
-            defaultKind: .openAIWhisper,
-            defaultBaseURL: "https://api.groq.com/openai/v1",
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "whisper-large-v3-turbo", displayName: "Whisper v3 Turbo", badge: "推荐"),
-                PresetModelOption(modelID: "whisper-large-v3", displayName: "Whisper Large v3")
             ]
         ),
         // 自定义
@@ -288,150 +241,9 @@ public enum ProviderCatalog {
             hint: "",
             recommendedModels: [
                 PresetModelOption(modelID: "deepseek-flash", displayName: "DeepSeek Flash", badge: "推荐"),
-                PresetModelOption(modelID: "deepseek-chat", displayName: "DeepSeek Chat"),
                 PresetModelOption(modelID: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro")
             ],
             isRecommended: true
-        ),
-        LLMVendorMeta(
-            preset: .zhipu,
-            group: .domestic,
-            title: "智谱 AI",
-            shortBadge: "智谱 AI",
-            subtitle: "GLM Flash 系列",
-            sfSymbol: "bolt.shield.fill",
-            defaultBaseURL: LLMPreset.zhipu.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "glm-5.3-flash", displayName: "GLM-5.3-Flash", badge: "推荐"),
-                PresetModelOption(modelID: "glm-4.5-flash", displayName: "GLM-4.5-Flash")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .kimi,
-            group: .domestic,
-            title: "Kimi（月之暗面）",
-            shortBadge: "Kimi",
-            subtitle: "Moonshot 官方 API",
-            sfSymbol: "moon.stars.fill",
-            defaultBaseURL: LLMPreset.kimi.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "kimi-k3.1-pro", displayName: "Kimi K3.1 Pro", badge: "推荐"),
-                PresetModelOption(modelID: "kimi-k3.1-pro-highspeed", displayName: "Kimi K3.1 Pro Highspeed")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .siliconflow,
-            group: .domestic,
-            title: "硅基流动",
-            shortBadge: "硅基流动",
-            subtitle: "国内开源模型聚合",
-            sfSymbol: "rectangle.stack.fill",
-            defaultBaseURL: LLMPreset.siliconflow.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "deepseek-ai/DeepSeek-V4-Flash", displayName: "DeepSeek-V4-Flash", badge: "推荐"),
-                PresetModelOption(modelID: "Qwen/Qwen2.5-7B-Instruct", displayName: "Qwen2.5-7B-Instruct")
-            ]
-        ),
-        // 海外主流
-        LLMVendorMeta(
-            preset: .openai,
-            group: .global,
-            title: "OpenAI",
-            shortBadge: "OpenAI",
-            subtitle: "GPT-5 / 4o-mini",
-            sfSymbol: "sparkles",
-            defaultBaseURL: LLMPreset.openai.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "gpt-5.4-mini", displayName: "GPT-5.4 Mini", badge: "推荐"),
-                PresetModelOption(modelID: "gpt-5.4-nano", displayName: "GPT-5.4 Nano"),
-                PresetModelOption(modelID: "gpt-5.6-luna", displayName: "GPT-5.6 Luna"),
-                PresetModelOption(modelID: "gpt-4o-mini", displayName: "GPT-4o Mini")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .gemini,
-            group: .global,
-            title: "Google Gemini",
-            shortBadge: "Gemini",
-            subtitle: "OpenAI 兼容端点",
-            sfSymbol: "diamond.fill",
-            defaultBaseURL: LLMPreset.gemini.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash", badge: "推荐"),
-                PresetModelOption(modelID: "gemini-flash-lite-latest", displayName: "Gemini Flash-Lite"),
-                PresetModelOption(modelID: "gemini-flash-latest", displayName: "Gemini Flash Latest")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .claude,
-            group: .global,
-            title: "Anthropic Claude",
-            shortBadge: "Claude",
-            subtitle: "原生 Messages API",
-            sfSymbol: "a.circle.fill",
-            defaultBaseURL: LLMPreset.claude.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "claude-haiku-5-5", displayName: "Claude Haiku 5.5", badge: "推荐"),
-                PresetModelOption(modelID: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5")
-            ],
-            isAnthropicNative: true
-        ),
-        LLMVendorMeta(
-            preset: .xai,
-            group: .global,
-            title: "xAI（Grok）",
-            shortBadge: "xAI",
-            subtitle: "Grok 官方 API",
-            sfSymbol: "bolt.circle.fill",
-            defaultBaseURL: LLMPreset.xai.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "grok-4.7", displayName: "Grok 4.7", badge: "推荐"),
-                PresetModelOption(modelID: "grok-3-mini", displayName: "Grok 3 Mini")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .groq,
-            group: .global,
-            title: "Groq",
-            shortBadge: "Groq",
-            subtitle: "海外极速 LPU 推理",
-            sfSymbol: "bolt.fill",
-            defaultBaseURL: LLMPreset.groq.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "llama-3.1-8b-instant", displayName: "Llama 3.1 8B Instant", badge: "推荐"),
-                PresetModelOption(modelID: "llama-3.3-70b-versatile", displayName: "Llama 3.3 70B")
-            ]
-        ),
-        LLMVendorMeta(
-            preset: .openrouter,
-            group: .global,
-            title: "OpenRouter",
-            shortBadge: "OpenRouter",
-            subtitle: "多模型统一路由",
-            sfSymbol: "arrow.triangle.branch",
-            defaultBaseURL: LLMPreset.openrouter.defaultBaseURL,
-            defaultThinkingMode: .auto,
-            hint: "",
-            recommendedModels: [
-                PresetModelOption(modelID: "google/gemini-2.5-flash-lite", displayName: "Gemini 2.5 Flash-Lite", badge: "推荐"),
-                PresetModelOption(modelID: "openai/gpt-4o-mini", displayName: "GPT-4o Mini")
-            ]
         ),
         // 自定义
         LLMVendorMeta(

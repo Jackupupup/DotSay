@@ -804,8 +804,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
         baseURL: String
     ) -> LLMThinkingStrategy {
         let lowerBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isAnthropic = (preset == .claude)
-            || (lowerBase.contains("api.anthropic.com") && !lowerBase.contains("/chat/completions"))
+        let isAnthropic = lowerBase.contains("api.anthropic.com") && !lowerBase.contains("/chat/completions")
 
         if self != .auto {
             switch self {
@@ -856,7 +855,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .reasoningEffortNone
         }
 
-        if preset == .zhipu || lowerBase.contains("bigmodel.cn") || lowerBase.contains("z.ai") {
+        if lowerBase.contains("bigmodel.cn") || lowerBase.contains("z.ai") {
             if m.contains("glm-5.3") || m.contains("glm-5.4")
                 || m.contains("glm-5-3") || m.contains("glm-5-4") {
                 return .reasoningEffortLow
@@ -867,7 +866,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .thinkingDisabled
         }
 
-        if preset == .kimi || lowerBase.contains("moonshot.cn") || lowerBase.contains("moonshot.ai") || lowerBase.contains("kimi.com") {
+        if lowerBase.contains("moonshot.cn") || lowerBase.contains("moonshot.ai") || lowerBase.contains("kimi.com") {
             if m.contains("kimi-k3") {
                 return .reasoningEffortLow
             }
@@ -877,7 +876,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .none
         }
 
-        if preset == .siliconflow || lowerBase.contains("siliconflow.cn") || lowerBase.contains("siliconflow.com") {
+        if lowerBase.contains("siliconflow.cn") || lowerBase.contains("siliconflow.com") {
             if m.contains("qwen2.5") || m.contains("qwen2-") || m.contains("llama-3") {
                 return .none
             }
@@ -888,7 +887,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .none
         }
 
-        if preset == .openai || lowerBase.contains("api.openai.com") {
+        if lowerBase.contains("api.openai.com") {
             if m.hasPrefix("gpt-5") || m.contains("/gpt-5") {
                 return .reasoningEffortNone
             }
@@ -898,7 +897,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .none
         }
 
-        if preset == .gemini || lowerBase.contains("generativelanguage.googleapis.com") {
+        if lowerBase.contains("generativelanguage.googleapis.com") {
             if m.contains("gemini-2.5") && !m.contains("pro") {
                 return .reasoningEffortNone
             }
@@ -909,7 +908,7 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .none
         }
 
-        if preset == .xai || lowerBase.contains("api.x.ai") {
+        if lowerBase.contains("api.x.ai") {
             if m.contains("non-reasoning") {
                 return .none
             }
@@ -919,14 +918,14 @@ public enum LLMThinkingMode: String, Codable, CaseIterable, Identifiable, Sendab
             return .none
         }
 
-        if preset == .groq || lowerBase.contains("api.groq.com") {
+        if lowerBase.contains("api.groq.com") {
             if m.contains("qwen3") || m.contains("qwen/qwen3") {
                 return .reasoningEffortNone
             }
             return .none
         }
 
-        if preset == .openrouter || lowerBase.contains("openrouter.ai") {
+        if lowerBase.contains("openrouter.ai") {
             if m.contains("non-reasoning") || m.contains("gpt-4o") || m.contains("gpt-4.1")
                 || m.contains("qwen2.5") || m.contains("llama-3") {
                 return .none
@@ -980,16 +979,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
     case bailian
     case volcArk
     case deepseek
-    case zhipu
-    case kimi
-    case siliconflow
-    // Global
-    case openai
-    case gemini
-    case claude
-    case xai
-    case groq
-    case openrouter
     // Custom
     case custom
 
@@ -1005,15 +994,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bailian: return "阿里云百炼"
         case .volcArk: return "火山引擎（方舟）"
         case .deepseek: return "DeepSeek"
-        case .zhipu: return "智谱 AI"
-        case .kimi: return "Kimi（月之暗面）"
-        case .siliconflow: return "硅基流动"
-        case .openai: return "OpenAI"
-        case .gemini: return "Google Gemini"
-        case .claude: return "Anthropic Claude"
-        case .xai: return "xAI（Grok）"
-        case .groq: return "Groq"
-        case .openrouter: return "OpenRouter"
         case .custom: return "自定义兼容"
         }
     }
@@ -1023,15 +1003,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bailian: return "阿里云百炼"
         case .volcArk: return "火山引擎"
         case .deepseek: return "DeepSeek"
-        case .zhipu: return "智谱 AI"
-        case .kimi: return "Kimi"
-        case .siliconflow: return "硅基流动"
-        case .openai: return "OpenAI"
-        case .gemini: return "Gemini"
-        case .claude: return "Claude"
-        case .xai: return "xAI"
-        case .groq: return "Groq"
-        case .openrouter: return "OpenRouter"
         case .custom: return "自定义"
         }
     }
@@ -1041,15 +1012,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bailian: return "https://dashscope.aliyuncs.com/compatible-mode/v1"
         case .volcArk: return "https://ark.cn-beijing.volces.com/api/v3"
         case .deepseek: return "https://api.deepseek.com/v1"
-        case .zhipu: return "https://open.bigmodel.cn/api/paas/v4"
-        case .kimi: return "https://api.moonshot.cn/v1"
-        case .siliconflow: return "https://api.siliconflow.cn/v1"
-        case .openai: return "https://api.openai.com/v1"
-        case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
-        case .claude: return "https://api.anthropic.com/v1"
-        case .xai: return "https://api.x.ai/v1"
-        case .groq: return "https://api.groq.com/openai/v1"
-        case .openrouter: return "https://openrouter.ai/api/v1"
         case .custom: return ""
         }
     }
@@ -1059,15 +1021,6 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bailian: return "qwen3.8-flash"
         case .volcArk: return "deepseek-v4-1-flash-261214"
         case .deepseek: return "deepseek-flash"
-        case .zhipu: return "glm-5.3-flash"
-        case .kimi: return "kimi-k3.1-pro"
-        case .siliconflow: return "deepseek-ai/DeepSeek-V4-Flash"
-        case .openai: return "gpt-5.4-mini"
-        case .gemini: return "gemini-3.8-flash"
-        case .claude: return "claude-haiku-5-5"
-        case .xai: return "grok-4.7"
-        case .groq: return "llama-3.1-8b-instant"
-        case .openrouter: return "google/gemini-2.5-flash-lite"
         case .custom: return ""
         }
     }
@@ -1078,11 +1031,8 @@ public enum LLMPreset: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var legacyV2DefaultThinkingMode: LLMThinkingMode {
         switch self {
-        case .bailian, .volcArk, .gemini: return .reasoningEffortNone
-        case .zhipu: return .thinkingDisabled
-        case .deepseek, .kimi, .siliconflow,
-             .openai, .claude, .xai, .groq, .openrouter, .custom:
-            return .none
+        case .bailian, .volcArk: return .reasoningEffortNone
+        case .deepseek, .custom: return .none
         }
     }
 }
@@ -1209,10 +1159,6 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
     case volcengine
     case bailian
     case deepseek
-    case siliconflow
-    // Global
-    case openai
-    case groq
     // Custom
     case custom
 
@@ -1229,9 +1175,6 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
         case .volcengine: return "火山引擎"
         case .bailian: return "阿里云百炼"
         case .deepseek: return "DeepSeek"
-        case .siliconflow: return "硅基流动"
-        case .openai: return "OpenAI"
-        case .groq: return "Groq"
         case .custom: return "自定义兼容"
         }
     }
@@ -1242,9 +1185,6 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
         case .volcengine: return "火山引擎"
         case .bailian: return "阿里云百炼"
         case .deepseek: return "DeepSeek"
-        case .siliconflow: return "硅基流动"
-        case .openai: return "OpenAI"
-        case .groq: return "Groq"
         case .custom: return "自定义"
         }
     }
@@ -1255,7 +1195,7 @@ public enum ASRVendor: String, Codable, CaseIterable, Identifiable, Sendable {
         case .doubaoStreaming: return .volcengine
         case .bailianMultimodal: return .bailian
         case .deepseekASR: return .deepseek
-        case .openAIWhisper: return .openai
+        case .openAIWhisper: return .custom
         }
     }
 }
@@ -1448,27 +1388,15 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
         )
     }
 
-    public static func bailianDefault(name: String = "Qwen3-ASR-Flash") -> ASRProfile {
+    public static func bailianDefault(name: String = "Qwen-Audio-3.1-ASR-Flash") -> ASRProfile {
         ASRProfile(
             name: name,
             enabled: true,
             vendor: .bailian,
             kind: .bailianMultimodal,
             baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            model: "qwen3-asr-flash",
+            model: "qwen-audio-3.1-asr-flash",
             timeoutSeconds: 15.0
-        )
-    }
-
-    public static func whisperDefault(name: String = "OpenAI Whisper") -> ASRProfile {
-        ASRProfile(
-            name: name,
-            enabled: true,
-            vendor: .openai,
-            kind: .openAIWhisper,
-            baseURL: "https://api.openai.com/v1",
-            model: "whisper-1",
-            timeoutSeconds: 20.0
         )
     }
 

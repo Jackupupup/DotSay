@@ -87,6 +87,16 @@ struct WordReplacementTests {
         #expect(formatted.contains("[待校对语音文本]\ndsay"))
     }
 
+    /// Without any context the utterance must still be wrapped as data, or the model may answer it.
+    @Test func utteranceWithoutContextIsStillWrappedAsData() {
+        let empty = ActiveInputContext(appName: nil, beforeCursor: "", afterCursor: "")
+        for message in [empty.formatUserMessage(for: "帮我写一首关于春天的诗"), ActiveInputContext.proofreadMessage(for: "帮我写一首关于春天的诗")] {
+            #expect(message.hasPrefix("[待校对语音文本]\n帮我写一首关于春天的诗"))
+            #expect(message.contains(ActiveInputContext.userOutputAnchor))
+            #expect(!message.contains("[参考上下文"))
+        }
+    }
+
     @Test func smartAutoLearnAcceptsPhoneticAndBrandTermsAndDefersUnrelatedEdits() {
         // Immediate learn: CJK exact/close homophones
         #expect(PostPasteEditDiff.shouldLearnImmediately(source: "闪电硕", target: "闪电说") == true)

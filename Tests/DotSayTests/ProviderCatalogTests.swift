@@ -5,14 +5,10 @@ import Testing
 @Suite("ProviderCatalog")
 struct ProviderCatalogTests {
     @Test func curatedCloudVendorsRegisteredAndNoLocalModels() {
-        #expect(ASRVendor.allCases.count == 8)
-        #expect(LLMPreset.allCases.count == 13)
+        #expect(ASRVendor.allCases.count == 5)
+        #expect(LLMPreset.allCases.count == 4)
         #expect(ASRVendor.allCases.contains(.local))
         #expect(ASRVendor.allCases.contains(.deepseek))
-        #expect(LLMPreset.allCases.contains(.kimi))
-        #expect(LLMPreset.allCases.contains(.siliconflow))
-        #expect(LLMPreset.allCases.contains(.xai))
-        #expect(ASRVendor.allCases.contains(.siliconflow))
 
         let localMeta = ProviderCatalog.meta(for: .local)
         #expect(localMeta.group == .local)
@@ -85,9 +81,8 @@ struct ProviderCatalogTests {
 
         #expect(LLMCorrector.anthropicMessagesURL(from: "https://api.anthropic.com/v1")?.absoluteString == "https://api.anthropic.com/v1/messages")
         #expect(LLMCorrector.anthropicMessagesURL(from: "https://api.anthropic.com/v1/messages/")?.absoluteString == "https://api.anthropic.com/v1/messages")
-        #expect(LLMCorrector.isAnthropicRequest(preset: .claude, baseURL: "https://proxy.example.com/v1") == true)
         #expect(LLMCorrector.isAnthropicRequest(preset: .custom, baseURL: "https://api.anthropic.com/v1") == true)
-        #expect(LLMCorrector.isAnthropicRequest(preset: .openai, baseURL: "https://api.openai.com/v1") == false)
+        #expect(LLMCorrector.isAnthropicRequest(preset: .custom, baseURL: "https://api.openai.com/v1") == false)
 
         #expect(LLMCorrector.modelsListURL(from: "https://api.openai.com/v1")?.absoluteString == "https://api.openai.com/v1/models")
         #expect(LLMCorrector.modelsListURL(from: "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")?.absoluteString == "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models")
@@ -118,11 +113,7 @@ struct ProviderCatalogTests {
         for meta in ProviderCatalog.llmVendors {
             #expect(meta.defaultThinkingMode == .auto)
         }
-        #expect(LLMPreset.openai.defaultModel == "gpt-5.4-mini")
-        #expect(ProviderCatalog.meta(for: LLMPreset.openai).recommendedModels.first?.modelID == "gpt-5.4-mini")
         #expect(ProviderCatalog.meta(for: LLMPreset.deepseek).recommendedModels.first?.modelID == "deepseek-flash")
-        #expect(ProviderCatalog.meta(for: LLMPreset.kimi).recommendedModels.first?.modelID == "kimi-k3.1-pro")
-        #expect(ProviderCatalog.meta(for: LLMPreset.kimi).recommendedModels.contains { $0.modelID == "kimi-k3.1-pro-highspeed" })
 
         let auto = LLMThinkingMode.auto
         #expect(auto.resolvedStrategy(preset: .deepseek, model: "deepseek-flash", baseURL: LLMPreset.deepseek.defaultBaseURL) == .thinkingDisabled)
@@ -131,37 +122,67 @@ struct ProviderCatalogTests {
         #expect(auto.resolvedStrategy(preset: .bailian, model: "deepseek-v4.1-flash", baseURL: LLMPreset.bailian.defaultBaseURL) == .enableThinkingFalse)
         #expect(auto.resolvedStrategy(preset: .bailian, model: "qwen2.5-7b-instruct", baseURL: LLMPreset.bailian.defaultBaseURL) == .none)
         #expect(auto.resolvedStrategy(preset: .volcArk, model: "deepseek-v4-1-flash-261214", baseURL: LLMPreset.volcArk.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .zhipu, model: "glm-5.3-flash", baseURL: LLMPreset.zhipu.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .zhipu, model: "glm-4.5-flash", baseURL: LLMPreset.zhipu.defaultBaseURL) == .thinkingDisabled)
-        #expect(auto.resolvedStrategy(preset: .zhipu, model: "glm-4-flash", baseURL: LLMPreset.zhipu.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .kimi, model: "kimi-k3.1-pro", baseURL: LLMPreset.kimi.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .kimi, model: "kimi-k2.6", baseURL: LLMPreset.kimi.defaultBaseURL) == .thinkingDisabled)
-        #expect(auto.resolvedStrategy(preset: .siliconflow, model: "deepseek-ai/DeepSeek-V4-Flash", baseURL: LLMPreset.siliconflow.defaultBaseURL) == .enableThinkingFalse)
-        #expect(auto.resolvedStrategy(preset: .siliconflow, model: "Qwen/Qwen2.5-7B-Instruct", baseURL: LLMPreset.siliconflow.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .openai, model: "gpt-5.4-mini", baseURL: LLMPreset.openai.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .openai, model: "gpt-5.6-luna", baseURL: LLMPreset.openai.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .openai, model: "gpt-4o-mini", baseURL: LLMPreset.openai.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .openai, model: "o3-mini", baseURL: LLMPreset.openai.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .gemini, model: "gemini-3.8-flash", baseURL: LLMPreset.gemini.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .gemini, model: "gemini-2.5-flash-lite", baseURL: LLMPreset.gemini.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .gemini, model: "gemini-2.5-pro", baseURL: LLMPreset.gemini.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .claude, model: "claude-haiku-5-5", baseURL: LLMPreset.claude.defaultBaseURL) == .anthropicEffortLow)
-        #expect(auto.resolvedStrategy(preset: .claude, model: "claude-sonnet-5-5", baseURL: LLMPreset.claude.defaultBaseURL) == .anthropicBetweenToolsLow)
-        #expect(auto.resolvedStrategy(preset: .claude, model: "claude-3-5-sonnet-latest", baseURL: LLMPreset.claude.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .xai, model: "grok-4.7", baseURL: LLMPreset.xai.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .xai, model: "grok-4-fast-non-reasoning", baseURL: LLMPreset.xai.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .groq, model: "llama-3.1-8b-instant", baseURL: LLMPreset.groq.defaultBaseURL) == .none)
-        #expect(auto.resolvedStrategy(preset: .groq, model: "qwen/qwen3.8-27b", baseURL: LLMPreset.groq.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .openrouter, model: "google/gemini-2.5-flash-lite", baseURL: LLMPreset.openrouter.defaultBaseURL) == .reasoningEffortNone)
-        #expect(auto.resolvedStrategy(preset: .openrouter, model: "zhipu/glm-5.3-flash", baseURL: LLMPreset.openrouter.defaultBaseURL) == .reasoningEffortLow)
-        #expect(auto.resolvedStrategy(preset: .openrouter, model: "openai/gpt-4o-mini", baseURL: LLMPreset.openrouter.defaultBaseURL) == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "glm-5.3-flash", baseURL: "https://open.bigmodel.cn/api/paas/v4") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "glm-4.5-flash", baseURL: "https://open.bigmodel.cn/api/paas/v4") == .thinkingDisabled)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "glm-4-flash", baseURL: "https://open.bigmodel.cn/api/paas/v4") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "kimi-k3.1-pro", baseURL: "https://api.moonshot.cn/v1") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "kimi-k2.6", baseURL: "https://api.moonshot.cn/v1") == .thinkingDisabled)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "deepseek-ai/DeepSeek-V4-Flash", baseURL: "https://api.siliconflow.cn/v1") == .enableThinkingFalse)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "Qwen/Qwen2.5-7B-Instruct", baseURL: "https://api.siliconflow.cn/v1") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gpt-5.4-mini", baseURL: "https://api.openai.com/v1") == .reasoningEffortNone)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gpt-5.6-luna", baseURL: "https://api.openai.com/v1") == .reasoningEffortNone)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gpt-4o-mini", baseURL: "https://api.openai.com/v1") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "o3-mini", baseURL: "https://api.openai.com/v1") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gemini-3.8-flash", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gemini-2.5-flash-lite", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai") == .reasoningEffortNone)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "gemini-2.5-pro", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "claude-haiku-5-5", baseURL: "https://api.anthropic.com/v1") == .anthropicEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "claude-sonnet-5-5", baseURL: "https://api.anthropic.com/v1") == .anthropicBetweenToolsLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "claude-3-5-sonnet-latest", baseURL: "https://api.anthropic.com/v1") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "grok-4.7", baseURL: "https://api.x.ai/v1") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "grok-4-fast-non-reasoning", baseURL: "https://api.x.ai/v1") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "llama-3.1-8b-instant", baseURL: "https://api.groq.com/openai/v1") == .none)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "qwen/qwen3.8-27b", baseURL: "https://api.groq.com/openai/v1") == .reasoningEffortNone)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "google/gemini-2.5-flash-lite", baseURL: "https://openrouter.ai/api/v1") == .reasoningEffortNone)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "zhipu/glm-5.3-flash", baseURL: "https://openrouter.ai/api/v1") == .reasoningEffortLow)
+        #expect(auto.resolvedStrategy(preset: .custom, model: "openai/gpt-4o-mini", baseURL: "https://openrouter.ai/api/v1") == .none)
         #expect(auto.resolvedStrategy(preset: .custom, model: "deepseek-flash", baseURL: "https://relay.example.com/v1") == .thinkingDisabled)
         #expect(auto.resolvedStrategy(preset: .custom, model: "gemini-3.8-flash", baseURL: "https://relay.example.com/v1") == .reasoningEffortLow)
         #expect(auto.resolvedStrategy(preset: .custom, model: "gpt-4o-mini", baseURL: "https://relay.example.com/v1") == .none)
 
         // Manual overrides remain respected (and map cleanly for Anthropic)
         #expect(LLMThinkingMode.none.resolvedStrategy(preset: .deepseek, model: "deepseek-flash", baseURL: LLMPreset.deepseek.defaultBaseURL) == .none)
-        #expect(LLMThinkingMode.reasoningEffortNone.resolvedStrategy(preset: .claude, model: "claude-haiku-5-5", baseURL: LLMPreset.claude.defaultBaseURL) == .anthropicEffortLow)
+        #expect(LLMThinkingMode.reasoningEffortNone.resolvedStrategy(preset: .custom, model: "claude-haiku-5-5", baseURL: "https://api.anthropic.com/v1") == .anthropicEffortLow)
+    }
+
+    /// Only Alibaba Cloud, ByteDance and DeepSeek are maintained, plus offline and custom.
+    @Test func onlyMaintainedVendorsAreOffered() {
+        #expect(ProviderCatalog.asrVendors.map(\.vendor) == [.local, .volcengine, .bailian, .deepseek, .custom])
+        #expect(ProviderCatalog.llmVendors.map(\.preset) == [.bailian, .volcArk, .deepseek, .custom])
+        #expect(!ProviderCatalog.meta(for: LLMPreset.deepseek).recommendedModels.contains { $0.modelID == "deepseek-chat" })
+    }
+
+    /// Profiles saved for a vendor that is no longer listed must keep their URL, key and model.
+    @Test func profilesOfRemovedVendorsBecomeCustomAndKeepTheirSettings() throws {
+        let llm = #"{"id":"00000000-0000-0000-0000-000000000001","enabled":true,"name":"旧","preset":"openai","baseURL":"https://api.openai.com/v1","apiKey":"k","model":"gpt-5.4-mini","thinkingMode":"auto","timeoutSeconds":6}"#
+        let decodedLLM = try JSONDecoder().decode(LLMProfile.self, from: Data(llm.utf8))
+        #expect(decodedLLM.preset == .custom)
+        #expect(decodedLLM.baseURL == "https://api.openai.com/v1")
+        #expect(decodedLLM.apiKey == "k")
+        #expect(decodedLLM.model == "gpt-5.4-mini")
+
+        let asr = #"{"id":"00000000-0000-0000-0000-000000000002","enabled":true,"name":"旧","vendor":"groq","kind":"openAIWhisper","baseURL":"https://api.groq.com/openai/v1","apiKey":"k","model":"whisper-large-v3"}"#
+        let decodedASR = try JSONDecoder().decode(ASRProfile.self, from: Data(asr.utf8))
+        #expect(decodedASR.vendor == .custom)
+        #expect(decodedASR.kind == .openAIWhisper)
+        #expect(decodedASR.model == "whisper-large-v3")
+    }
+
+    @Test func presetDefaultModelMatchesFirstRecommendation() {
+        for preset in LLMPreset.allCases where preset != .custom {
+            #expect(preset.defaultModel == ProviderCatalog.meta(for: preset).recommendedModels.first?.modelID)
+        }
+        #expect(ASRProfile.bailianDefault().model == ProviderCatalog.meta(for: ASRVendor.bailian).recommendedModels.first?.modelID)
     }
 
     @Test func recommendedVendorsMarkedCorrectly() {

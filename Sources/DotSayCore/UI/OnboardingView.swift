@@ -394,7 +394,7 @@ public struct OnboardingView: View {
             modelSummaryCard(
                 title: "云端 API 听写（自带 Key，可选）",
                 summary: readyCloudASR.isEmpty
-                    ? "支持豆包流式、百炼、DeepSeek、OpenAI 等，精度更高"
+                    ? "支持豆包流式、百炼、DeepSeek，精度更高"
                     : "已就绪：\(readyCloudASR.map(\.name).joined(separator: "、"))",
                 isReady: !readyCloudASR.isEmpty,
                 buttonTitle: "+ 添加云端模型"

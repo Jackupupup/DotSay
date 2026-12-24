@@ -18,6 +18,9 @@ public enum ASRError: LocalizedError {
         case .invalidEndpoint(let url): return "无效或非加密（HTTPS/WSS）的语音识别端点：\(url)"
         case .serverError(let code, let message):
             let lower = message.lowercased()
+            if let hint = ProviderErrorHint.hint(for: message) {
+                return "\(hint)（HTTP \(code)）"
+            }
             switch code {
             case 401:
                 return "401 密钥无效或无权限"

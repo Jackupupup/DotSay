@@ -419,8 +419,10 @@ struct ConfigStoreTests {
         #expect(store.config.version == 3)
         let byName = Dictionary(uniqueKeysWithValues: store.config.llmPipeline.profiles.map { ($0.name, $0.thinkingMode) })
         #expect(byName["DS"] == .auto)
-        #expect(byName["Zhipu"] == .auto)
-        #expect(byName["Gemini"] == .auto)
+        // Zhipu and Gemini are no longer presets, so their old per-vendor default is not recognised
+        // and the saved mode is kept. Only pre-v3 files are affected.
+        #expect(byName["Zhipu"] == .thinkingDisabled)
+        #expect(byName["Gemini"] == .reasoningEffortNone)
         #expect(byName["OpenAI"] == .auto)
         #expect(byName["Kimi"] == .auto)
         #expect(byName["Claude"] == .auto)
@@ -477,5 +479,35 @@ struct ConfigStoreTests {
         #expect(decoded.elapsedSeconds == 2.3)
         #expect(decoded.asrElapsedSeconds == 0.9)
         #expect(decoded.llmElapsedSeconds == 1.4)
+    }
+}
+
+@Suite("ProviderErrorHint")
+struct ProviderErrorHintTests {
+    @Test func unactivatedModelSaysKeyIsFineAndModelNeedsActivation() {
+        let message = #"{"code":"invalid_parameter_error","message":"The product is not activated, please confirm that you have activated products"}"#
+        let text = ASRError.serverError(code: 400, message: message).errorDescription ?? ""
+        #expect(text.contains("API Key 可以用"))
+        #expect(text.contains("还没开通"))
+        #expect(text.hasSuffix("（HTTP 400）"))
+        #expect(LLMError.httpError(statusCode: 403, message: "Model.AccessDenied").errorDescription?.contains("还没开通") == true)
+        #expect(ASRError.serverError(code: 404, message: "ModelNotOpen").errorDescription?.contains("还没开通") == true)
+        #expect(LLMError.httpError(statusCode: 403, message: "Access denied by API-Key restrictions").errorDescription?.contains("权限改为") == true)
+    }
+
+    @Test func arrearageSaysAccountOwesMoney() {
+        let message = "Access denied, please make sure your account is in good standing."
+        #expect(ASRError.serverError(code: 400, message: message).errorDescription?.contains("账户欠费") == true)
+        #expect(LLMError.httpError(statusCode: 400, message: message).errorDescription?.contains("账户欠费") == true)
+    }
+
+    @Test func wrongModelNameAndUsageCapAreExplained() {
+        #expect(LLMError.httpError(statusCode: 404, message: "model_not_found").errorDescription?.contains("模型名称不存在") == true)
+        #expect(ASRError.serverError(code: 429, message: "SetLimitExceeded").errorDescription?.contains("用量上限") == true)
+    }
+
+    @Test func unknownErrorsKeepTheGenericMessage() {
+        #expect(ASRError.serverError(code: 404, message: "not found").errorDescription == "404 模型或接口地址不存在")
+        #expect(ASRError.serverError(code: 403, message: "FreeTierOnly").errorDescription == "403 免费额度已用尽")
     }
 }
