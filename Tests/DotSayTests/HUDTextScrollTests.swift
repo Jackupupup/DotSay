@@ -4,6 +4,20 @@ import Testing
 
 @Suite("HUDTextScroll")
 struct HUDTextScrollTests {
+    @Test func clipboardBackupDoesNotOverrideDictationCompletion() {
+        for method in [PasteDeliveryMethod.commandV, .unicodeEvents] {
+            let result = PasteResult(text: "听写", method: method, retainedUnconfirmedPaste: true)
+            let notice = DictationNotice.completion(result: result, warning: nil, usedFallback: false, elapsed: 0.8)
+            #expect(notice?.style == .success)
+            #expect(notice?.message == "0.8s")
+            #expect(DictationNotice.completion(result: result, warning: nil, usedFallback: false, elapsed: nil) == nil)
+        }
+        let copy = PasteResult(text: "听写", method: .copiedFallback)
+        #expect(DictationNotice.completion(result: copy, warning: nil, usedFallback: false, elapsed: nil)?.message == "已复制到剪贴板")
+        let failure = PasteResult(text: "听写", method: .commandV, pasteFailed: true)
+        #expect(DictationNotice.completion(result: failure, warning: nil, usedFallback: false, elapsed: 0.8)?.style == .warning)
+    }
+
     @Test func streamingTextMaintainsContinuousVisibleRightEdgeAcrossWindowTrim() {
         var window = HUDStreamingTextWindow(maxTextWidth: 176)
         let charWidth: CGFloat = 12

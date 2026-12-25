@@ -46,7 +46,7 @@ public final class DiagnosticLogStore: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let body = (try? encoder.encode(events)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        return "DotSay \(AppMetadata.formattedVersionWithBuild)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)\n诊断元数据（不含正文）。commandV 表示已尝试粘贴，实际接收由目标应用决定。\n\(body)"
+        return "DotSay \(AppMetadata.formattedVersionWithBuild)\nmacOS \(ProcessInfo.processInfo.operatingSystemVersionString)\n诊断元数据（不含正文）。verified 表示读回确认上屏，sent_unverified 表示已尝试但无法确认。\n\(body)"
     }
 
     /// Does not read field values, selection text, window titles or clipboard contents.

@@ -1,5 +1,30 @@
 # DotSay 项目进度
 
+## 2026-12-26 · 统一听写完成提示
+
+- 用户确认 Orca 正常，Gemini 编辑旧消息已自动输入，但系统未提供可读控件。发出粘贴后静默保留兜底副本，按耗时设置显示绿色勾，读回状态继续记录在日志。仅复制时显示复制提示。
+- 调整 DictationCoordinator.swift、AppDelegate.swift、HUDPanelController.swift、两份 README 和 HUDTextScrollTests.swift。177 项测试通过。已备份、安装并重启本机签名版，核对安装二进制一致。
+- 待验证 Gemini 编辑旧消息时新版胶囊的实际显示。
+
+## 2026-12-26 · 富文本编辑器上屏确认
+
+- Orca 的实际听写同时出现已确认和无法确认的记录。改善 `SmartPaster.swift` 的读回核对，兼容富文本编辑器缺失或过期的选区，以及等价的换行和空格。需在同一编辑器检测到与完整听写结果匹配的文字变化才认定上屏。无法确认时保留兜底，并记录不含正文的原因。
+- `SmartPasterInjectionTests.swift` 覆盖选区缺失、选区过期、富文本空白字符，以及旧文本已含听写内容时避免误判。
+- 176 项测试通过。已安装并重启签名版 `/Applications/DotSay.app`，校验签名和安装二进制。下一步验证 Orca 对话框真实听写后的绿色勾。
+
+## 2026-12-26 · 修正上屏胶囊警告
+
+- 用户确认文字正常输入。Orca 对话框的日志显示 `sent_unverified_clipboard_retained`，原胶囊误用警告样式。听写和历史粘贴现在统一显示中性的「文字已保留在剪贴板」，实际粘贴或润色失败时继续显示警告。
+- 更新 `HUDPanelController.swift`、`DictationCoordinator.swift`、`AppDelegate.swift` 和两份 README。
+- 175 项测试通过。已安装并重启签名版 `/Applications/DotSay.app`，校验签名和安装二进制。下一步是在 Orca 真实听写时确认胶囊样式。
+
+## 2026-12-26 · 粘贴确认与剪贴板兜底
+
+- 模拟 ⌘V 后尽可能通过辅助功能核对原输入框的文字与选区。确认后恢复原剪贴板。开启兜底时，无法确认就保留听写结果并提示可手动粘贴。上屏期间用户新复制的内容优先保留。
+- 更新 `SmartPaster.swift`、`DictationCoordinator.swift`、`AppDelegate.swift`、`DiagnosticLogStore.swift`、`SettingsView.swift`、两份 README 和 `SmartPasterInjectionTests.swift`。
+- 175 项测试通过。已构建并签名 arm64 Release，安装到 `/Applications/DotSay.app` 后重新启动，校验签名与构建产物一致。旧版保留在系统临时目录。
+- 下一步是在 Gemini 旧消息编辑框和 Orca 输入框中验证真实听写及日志里的 `verified` 或 `sent_unverified_clipboard_retained`。
+
 ## 2026-12-26 · 通用上屏焦点判断
 
 - 本地诊断显示，Gemini 编辑旧消息时系统未返回焦点控件，旧逻辑因此跳过粘贴。改用通用判断，区分可编辑控件、明确的非文本控件和焦点不明。
