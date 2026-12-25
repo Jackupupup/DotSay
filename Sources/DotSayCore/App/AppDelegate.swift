@@ -298,11 +298,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         guard coordinator.recentHistory.indices.contains(index) else { return }
         let text = coordinator.recentHistory[index]
         let delayMs = configStore.config.behavior.pasteRestoreDelayMs
+        let clipboardFallbackEnabled = configStore.config.behavior.copyToClipboardWhenNoTextInput
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 60_000_000)
-            let result = await SmartPaster.insertSanitized(text, restoreDelayMs: delayMs)
+            let result = await SmartPaster.insertSanitized(
+                text, restoreDelayMs: delayMs, keepClipboardAfterPaste: clipboardFallbackEnabled
+            )
             if result.method == .copiedFallback {
                 coordinator.hudController.showToast("已复制到剪贴板", isWarning: false, duration: 1.4)
+            } else if result.pasteFailed {
+                coordinator.hudController.showToast("自动粘贴失败 · 可从历史复制", isWarning: true, duration: 2.2)
             }
         }
     }

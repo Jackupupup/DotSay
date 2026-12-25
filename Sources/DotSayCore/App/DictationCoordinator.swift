@@ -565,9 +565,14 @@ public final class DictationCoordinator: ObservableObject {
         hudController.showProcessing(stage: "重新识别中")
 
         activePipelineTask?.cancel()
+        let session = diagnosticSession
         activePipelineTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
-            defer { self.activePipelineTask = nil }
+            defer {
+                if self.diagnosticSession == session {
+                    self.activePipelineTask = nil
+                }
+            }
             await self.runTranscriptionPipeline(
                 fullPCM: latest.pcm,
                 remainingPCM: Data(),
@@ -727,7 +732,7 @@ public final class DictationCoordinator: ObservableObject {
             let focusedInput = AXTextReader.focusedInputState()
             let clipboardFallbackEnabled = cfg.behavior.copyToClipboardWhenNoTextInput
             var didCopyOnly = clipboardFallbackEnabled && focusedInput == .noneditable
-            let keepClipboardAfterPaste = clipboardFallbackEnabled && focusedInput == .unknown
+            var pasteResult: PasteResult?
             diagnostics.recordFocus("delivery_decision", session: session, extra: [
                 "focusedInput": focusedInput.rawValue,
                 "copyWhenNoInput": String(clipboardFallbackEnabled),
@@ -740,17 +745,17 @@ public final class DictationCoordinator: ObservableObject {
             if !finalText.isEmpty {
                 if didCopyOnly {
                     SmartPaster.copyOnly(finalText)
+                    pasteResult = PasteResult(text: finalText, method: .copiedFallback)
                     diagnostics.record("delivery", session: session, ["method": "copiedFallback", "outcome": "no_editable_input_detected"])
                 } else {
-                    let pasteResult = await SmartPaster.insertSanitized(
+                    let result = await SmartPaster.insertSanitized(
                         finalText,
                         restoreDelayMs: cfg.behavior.pasteRestoreDelayMs,
                         diagnosticSession: session,
-                        keepClipboardAfterPaste: keepClipboardAfterPaste
+                        keepClipboardAfterPaste: clipboardFallbackEnabled
                     )
-                    if pasteResult.method == .copiedFallback {
-                        didCopyOnly = true
-                    }
+                    pasteResult = result
+                    didCopyOnly = result.method == .copiedFallback
                 }
                 self.historyStore.record(HistoryEntry(
                     finalText: finalText,
@@ -765,24 +770,22 @@ public final class DictationCoordinator: ObservableObject {
                 ))
             }
 
+            guard !Task.isCancelled, self.diagnosticSession == session,
+                  !requireProcessingState || self.stateMachine.state == .processing else { return }
             if requireProcessingState {
                 self.stateMachine.completeProcessing()
             }
             self.inputMonitor.setBusy(false)
             self.refreshIdleState()
 
-            if let warning = warningMessage {
-                self.hudController.showToast(warning, isWarning: true, duration: 1.8)
-            } else if didCopyOnly && !finalText.isEmpty {
-                let message = cfg.behavior.showElapsedTime
-                    ? String(format: "已复制到剪贴板 · %.1fs", elapsed)
-                    : "已复制到剪贴板"
-                self.hudController.showToast(message, isWarning: false, duration: 1.4)
-            } else if usedFallback {
-                let message = cfg.behavior.showElapsedTime ? String(format: "已切备用 · %.1fs", elapsed) : "已切备用"
-                self.hudController.showToast(message, isWarning: false, duration: 1.2)
-            } else if cfg.behavior.showElapsedTime {
-                self.hudController.showToast(String(format: "%.1fs", elapsed), isWarning: false, duration: 0.9)
+            let notice = DictationNotice.completion(
+                result: pasteResult,
+                warning: warningMessage,
+                usedFallback: usedFallback,
+                elapsed: cfg.behavior.showElapsedTime ? elapsed : nil
+            )
+            if let notice {
+                self.hudController.showToast(notice.message, style: notice.style, duration: notice.duration)
             } else {
                 self.hudController.hide()
             }
@@ -919,5 +922,32 @@ public final class DictationCoordinator: ObservableObject {
             iconState = .idle
             statusText = "就绪"
         }
+    }
+}
+
+struct DictationNotice {
+    let message: String
+    let style: HUDToastStyle
+    let duration: TimeInterval
+
+    static func completion(
+        result: PasteResult?, warning: String?, usedFallback: Bool, elapsed: TimeInterval?
+    ) -> DictationNotice? {
+        if result?.pasteFailed == true {
+            return DictationNotice(message: "自动粘贴失败 · 可从历史复制", style: .warning, duration: 2.2)
+        }
+        if let warning {
+            return DictationNotice(message: warning, style: .warning, duration: 1.8)
+        }
+        let timing = elapsed.map { String(format: "%.1fs", $0) }
+        let suffix = timing.map { " · " + $0 } ?? ""
+        // Clipboard retention is a recovery option, independent of the delivery method.
+        if result?.method == .copiedFallback {
+            return DictationNotice(message: "已复制到剪贴板" + suffix, style: .success, duration: 1.4)
+        }
+        if usedFallback {
+            return DictationNotice(message: "已切备用" + suffix, style: .success, duration: 1.2)
+        }
+        return timing.map { DictationNotice(message: $0, style: .success, duration: 0.9) }
     }
 }
