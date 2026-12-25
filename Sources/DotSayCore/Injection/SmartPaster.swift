@@ -178,7 +178,16 @@ public enum SmartPaster {
 
     @MainActor
     @discardableResult
-    public static func insertSanitized(_ text: String, restoreDelayMs: Int = 200) async -> PasteResult {
+    public static func insertSanitized(_ text: String, restoreDelayMs: Int = 200, diagnosticSession: UUID? = nil) async -> PasteResult {
+        let session = diagnosticSession ?? UUID()
+        let diagnostics = DiagnosticLogStore.shared
+        func result(_ text: String, _ method: PasteDeliveryMethod, _ outcome: String) -> PasteResult {
+            diagnostics.record("delivery", session: session, [
+                "method": method.rawValue, "outcome": outcome, "chars": String(text.count)
+            ])
+            return PasteResult(text: text, method: method)
+        }
+        diagnostics.recordFocus("injection_target", session: session)
         let frontApp = NSWorkspace.shared.frontmostApplication
         let frontPID = frontApp?.processIdentifier
         let isTerminal = AXTextReader.isTerminalTarget(
@@ -195,7 +204,7 @@ public enum SmartPaster {
         let isSingleLine = focused.map(AXTextReader.isSingleLineTextElement) ?? false
         let sanitized = sanitizeForPaste(text, flattenNewlines: isTerminal || isSingleLine)
         guard !sanitized.isEmpty else {
-            return PasteResult(text: "", method: .commandV)
+            return result("", .commandV, "empty_after_sanitizing")
         }
 
         let focusedTarget = focused.map(AXTextReader.resolveEditableContainer(from:))
@@ -203,7 +212,7 @@ public enum SmartPaster {
         if isFocusedSecure {
             copyOnly(sanitized)
             logger.notice("Skipped injection for secure text field chars=\(sanitized.count, privacy: .public)")
-            return PasteResult(text: sanitized, method: .copiedFallback)
+            return result(sanitized, .copiedFallback, "secure_text_field")
         }
 
         if let focused = focused,
@@ -214,14 +223,15 @@ public enum SmartPaster {
 
             if let method = insertDirectViaAX(sanitized, into: focused) {
                 logger.notice("Inserted via \(method.rawValue, privacy: .public) role=\(role, privacy: .public) remoteXPC=\(isRemoteXPC, privacy: .public) chars=\(sanitized.count, privacy: .public)")
-                return PasteResult(text: sanitized, method: method)
+                return result(sanitized, method, "verified")
             }
 
+            diagnostics.record("direct_ax_failed", session: session, ["remoteXPC": String(isRemoteXPC), "role": role])
             if isRemoteXPC {
                 if isSecureEventInputEnabled() {
                     copyOnly(sanitized)
                     logger.notice("Skipped remote XPC unicode events because secure event input is enabled chars=\(sanitized.count, privacy: .public)")
-                    return PasteResult(text: sanitized, method: .copiedFallback)
+                    return result(sanitized, .copiedFallback, "secure_event_input")
                 }
 
                 let beforeText = AXTextReader.readText(of: target, allowStaticTextFallback: false)
@@ -231,7 +241,7 @@ public enum SmartPaster {
 
                 if beforeText == nil {
                     logger.notice("Inserted via unicodeEvents role=\(role, privacy: .public) remoteXPC=true chars=\(sanitized.count, privacy: .public)")
-                    return PasteResult(text: sanitized, method: .unicodeEvents)
+                    return result(sanitized, .unicodeEvents, "sent_unverified")
                 }
 
                 let afterText = AXTextReader.readText(of: target, allowStaticTextFallback: false)
@@ -244,12 +254,12 @@ public enum SmartPaster {
                     afterRange: afterRange
                 ) {
                     logger.notice("Inserted via unicodeEvents role=\(role, privacy: .public) remoteXPC=true chars=\(sanitized.count, privacy: .public)")
-                    return PasteResult(text: sanitized, method: .unicodeEvents)
+                    return result(sanitized, .unicodeEvents, "verified")
                 }
 
                 copyOnly(sanitized)
                 logger.notice("Direct insertion fell back to clipboard role=\(role, privacy: .public) remoteXPC=true chars=\(sanitized.count, privacy: .public)")
-                return PasteResult(text: sanitized, method: .copiedFallback)
+                return result(sanitized, .copiedFallback, "unicode_verification_failed")
             }
         }
 
@@ -259,11 +269,11 @@ public enum SmartPaster {
         ) {
             copyOnly(sanitized)
             logger.notice("Skipped Cmd+V because secure event input is enabled chars=\(sanitized.count, privacy: .public)")
-            return PasteResult(text: sanitized, method: .copiedFallback)
+            return result(sanitized, .copiedFallback, "secure_event_input")
         }
 
         paste(sanitized, restoreDelayMs: restoreDelayMs)
-        return PasteResult(text: sanitized, method: .commandV)
+        return result(sanitized, .commandV, "sent_unverified")
     }
 
     @MainActor

@@ -154,6 +154,8 @@ public struct SettingsView: View {
                     triggersTab
                 case .general:
                     generalTab
+                case .diagnostics:
+                    DiagnosticLogView()
                 case .about:
                     aboutTab
                 }

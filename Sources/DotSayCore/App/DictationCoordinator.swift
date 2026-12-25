@@ -42,6 +42,7 @@ public final class DictationCoordinator: ObservableObject {
     private var recordedPCM = Data()
     private var sessionSoundGeneration: UInt64 = 0
     private var isCallCoexistenceSession = false
+    private var diagnosticSession = UUID()
     private var recordingStartedAt: Date?
     private var pendingContext: ActiveInputContext?
     private var lastRecordedAudio: RecordedAudioSnapshot?
@@ -234,7 +235,13 @@ public final class DictationCoordinator: ObservableObject {
     }
 
     private func beginRecording(mode: RecordingMode) {
+        diagnosticSession = UUID()
+        DiagnosticLogStore.shared.recordFocus("recording_requested", session: diagnosticSession, extra: [
+            "microphoneGranted": String(PermissionManager.microphoneGranted),
+            "inputMonitoringGranted": String(PermissionManager.inputMonitoringGranted)
+        ])
         guard PermissionManager.accessibilityGranted else {
+            DiagnosticLogStore.shared.record("recording_blocked", session: diagnosticSession, ["reason": "accessibility_denied"])
             stateMachine.reset()
             inputMonitor.setBusy(false)
             hudController.showToast("请先在「设置 → 通用」授予辅助功能权限", isWarning: true, duration: 2.2)
@@ -243,6 +250,7 @@ public final class DictationCoordinator: ObservableObject {
         }
 
         guard PermissionManager.microphoneGranted else {
+            DiagnosticLogStore.shared.record("recording_blocked", session: diagnosticSession, ["reason": "microphone_denied"])
             stateMachine.reset()
             inputMonitor.setBusy(false)
             PermissionManager.requestMicrophone { [weak self] granted in
@@ -255,6 +263,7 @@ public final class DictationCoordinator: ObservableObject {
         }
 
         guard configStore.config.hasAnyValidASRProfile else {
+            DiagnosticLogStore.shared.record("recording_blocked", session: diagnosticSession, ["reason": "no_asr_profile"])
             stateMachine.reset()
             inputMonitor.setBusy(false)
             hudController.showToast("请先在「模型」页添加并启用听写模型", isWarning: true, duration: 2.0)
@@ -273,6 +282,7 @@ public final class DictationCoordinator: ObservableObject {
         )
 
         if audioPolicy.shouldAbortAsOccupied {
+            DiagnosticLogStore.shared.record("recording_blocked", session: diagnosticSession, ["reason": "microphone_occupied"])
             pendingContext = nil
             isCallCoexistenceSession = false
             stateMachine.reset()
@@ -381,6 +391,7 @@ public final class DictationCoordinator: ObservableObject {
                 }
             )
         } catch {
+            DiagnosticLogStore.shared.record("recording_failed", session: diagnosticSession, ["errorType": String(describing: type(of: error)), "errorCode": String((error as NSError).code)])
             duckingDelayTask?.cancel()
             duckingDelayTask = nil
             pendingContext = nil
@@ -493,6 +504,9 @@ public final class DictationCoordinator: ObservableObject {
                 }
             }
 
+            DiagnosticLogStore.shared.record("recording_finished", session: self.diagnosticSession, [
+                "audioBytes": String(fullPCM.count), "hadFrames": String(hadAudioFrames), "hadNonZeroAudio": String(hadNonZeroAudio)
+            ])
             if fullPCM.isEmpty || !hadNonZeroAudio {
                 streamingSession?.cancel()
                 prePolisher?.cancel()
@@ -546,6 +560,7 @@ public final class DictationCoordinator: ObservableObject {
 
         inputMonitor.setBusy(true)
         iconState = .processing
+        diagnosticSession = UUID()
         statusText = "重新识别中…"
         hudController.showProcessing(stage: "重新识别中")
 
@@ -581,6 +596,9 @@ public final class DictationCoordinator: ObservableObject {
             }
         }
         let cfg = configStore.config
+        let session = diagnosticSession
+        let diagnostics = DiagnosticLogStore.shared
+        diagnostics.record("pipeline_started", session: session, ["audioBytes": String(fullPCM.count)])
         do {
             let asrResult = try await ASRFailoverExecutor.execute(
                 profiles: cfg.asrProfiles,
@@ -601,6 +619,7 @@ public final class DictationCoordinator: ObservableObject {
                 prePolisher?.cancel()
             }
 
+            diagnostics.record("asr_finished", session: session, ["chars": String(asrResult.text.count), "fallback": String(asrResult.didFallback)])
             guard !asrResult.text.isEmpty else {
                 self.hasRetryableFailedAudio = false
                 if requireProcessingState {
@@ -705,16 +724,26 @@ public final class DictationCoordinator: ObservableObject {
                 asrResult.providerName,
                 usedLLMProviderName ?? "none"
             )
-            var didCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput
-                && !AXTextReader.hasFocusedEditableInput()
+            let editableInput = AXTextReader.hasFocusedEditableInput()
+            var didCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput && !editableInput
+            diagnostics.recordFocus("delivery_decision", session: session, extra: [
+                "editableInput": String(editableInput),
+                "copyWhenNoInput": String(cfg.behavior.copyToClipboardWhenNoTextInput),
+                "chars": String(finalText.count),
+                "elapsedMs": String(Int(elapsed * 1000)),
+                "prePolish": prePolishOutcome,
+                "llmFailed": String(warningMessage != nil)
+            ])
 
             if !finalText.isEmpty {
                 if didCopyOnly {
                     SmartPaster.copyOnly(finalText)
+                    diagnostics.record("delivery", session: session, ["method": "copiedFallback", "outcome": "no_editable_input_detected"])
                 } else {
                     let pasteResult = await SmartPaster.insertSanitized(
                         finalText,
-                        restoreDelayMs: cfg.behavior.pasteRestoreDelayMs
+                        restoreDelayMs: cfg.behavior.pasteRestoreDelayMs,
+                        diagnosticSession: session
                     )
                     if pasteResult.method == .copiedFallback {
                         didCopyOnly = true
@@ -755,6 +784,7 @@ public final class DictationCoordinator: ObservableObject {
                 self.hudController.hide()
             }
         } catch ASRError.cancelled {
+            diagnostics.record("pipeline_cancelled", session: session)
             if requireProcessingState {
                 self.stateMachine.completeProcessing()
             }
@@ -762,6 +792,7 @@ public final class DictationCoordinator: ObservableObject {
             self.hudController.hide()
             self.refreshIdleState()
         } catch {
+            diagnostics.record("pipeline_failed", session: session, ["errorType": String(describing: type(of: error)), "errorCode": String((error as NSError).code)])
             if !fullPCM.isEmpty {
                 self.lastRecordedAudio = RecordedAudioSnapshot(
                     pcm: fullPCM,
@@ -785,6 +816,7 @@ public final class DictationCoordinator: ObservableObject {
 
     private func handleCaptureInterruption(_ error: AudioCaptureError, generation: UInt64) {
         guard sessionSoundGeneration == generation, stateMachine.isRecordingActive else { return }
+        DiagnosticLogStore.shared.record("capture_interrupted", session: diagnosticSession, ["errorType": String(describing: type(of: error)), "errorCode": String((error as NSError).code)])
         tailStopTask?.cancel()
         tailStopTask = nil
         duckingDelayTask?.cancel()
@@ -824,6 +856,7 @@ public final class DictationCoordinator: ObservableObject {
     }
 
     private func cancelActiveSession(playSound: Bool, showToast: Bool) {
+        DiagnosticLogStore.shared.record("session_cancelled", session: diagnosticSession)
         tailStopTask?.cancel()
         tailStopTask = nil
         activePipelineTask?.cancel()

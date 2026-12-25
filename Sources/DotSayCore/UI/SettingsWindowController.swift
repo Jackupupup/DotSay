@@ -8,6 +8,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case triggers
     case general
     case about
+    case diagnostics
 
     public var id: String { rawValue }
 
@@ -17,6 +18,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .history: return "历史"
         case .triggers: return "触发"
         case .general: return "通用"
+        case .diagnostics: return "日志"
         case .about: return "关于"
         }
     }
@@ -27,6 +29,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .history: return "clock.arrow.circlepath"
         case .triggers: return "keyboard"
         case .general: return "gearshape"
+        case .diagnostics: return "doc.text.magnifyingglass"
         case .about: return "info.circle"
         }
     }
