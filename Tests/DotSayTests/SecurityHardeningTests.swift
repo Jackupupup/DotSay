@@ -223,6 +223,189 @@ struct SecurityHardeningTests {
             appName: "ego lite",
             frameworkEntries: ["ego Framework.framework", "chrome_crashpad_handler", "ego Helper (Renderer).app"]
         ) == true)
+        // Installed ego lite PWA: bundle ID is <browser id>.app.<id>, executable is app_mode_loader,
+        // and there is no Contents/Frameworks directory.
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+            appName: "X",
+            frameworkEntries: [],
+            executableName: "app_mode_loader"
+        ) == true)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.google.Chrome.app.abcdefghijklmnop",
+            appName: "Gmail",
+            frameworkEntries: [],
+            executableName: "app_mode_loader"
+        ) == true)
+        #expect(AXTextReader.shouldEnableEnhancedAccessibility(
+            bundleID: "com.example.normal",
+            appName: "Normal App",
+            frameworkEntries: [],
+            executableName: "NormalApp"
+        ) == false)
+    }
+
+    @Test func chromiumPWAAppsAreTreatedAsEditableWithoutAXProbing() {
+        #expect(AXTextReader.isChromiumPWAApp(
+            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+            executableName: "app_mode_loader"
+        ) == true)
+        #expect(AXTextReader.isChromiumPWAApp(
+            bundleID: "com.google.Chrome.app.abcdefghijklmnop",
+            executableName: "app_mode_loader"
+        ) == true)
+        #expect(AXTextReader.isChromiumPWAApp(
+            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+            executableName: nil
+        ) == true)
+        #expect(AXTextReader.isChromiumPWAApp(
+            bundleID: "com.apple.Safari",
+            executableName: "Safari"
+        ) == false)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+            appName: "X",
+            executableName: "app_mode_loader"
+        ) == false)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.citrolabs.ego.lite",
+            appName: "ego lite",
+            executableName: "ego lite"
+        ) == false)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.apple.Safari",
+            appName: "Safari",
+            executableName: "Safari"
+        ) == false)
+
+        // PWA shims and system overlay hosts are assumed editable without a reliable AX tree.
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
+            appName: "X",
+            executableName: "app_mode_loader",
+            activationPolicy: .regular
+        ) == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.apple.campo",
+            appName: "Siri AI",
+            executableName: "Siri AI",
+            activationPolicy: .accessory
+        ) == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.apple.Spotlight",
+            appName: "Spotlight",
+            executableName: "Spotlight",
+            activationPolicy: .accessory
+        ) == true)
+        #expect(AXTextReader.shouldAssumeEditableApp(
+            bundleID: "com.apple.Safari",
+            appName: "Safari",
+            executableName: "Safari",
+            activationPolicy: .regular
+        ) == false)
+    }
+
+    @Test func systemOverlayHostsAreRecognizedAsRealFocusOwners() {
+        // Spotlight / Siri AI on macOS 27 is hosted by com.apple.campo, while the workspace
+        // still reports the previously frontmost regular app (e.g. Finder or Gemini).
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.apple.campo",
+            appName: "Siri AI",
+            bundlePath: "/System/Applications/Siri AI.app",
+            activationPolicy: .accessory
+        ) == true)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.apple.Spotlight",
+            appName: "Spotlight",
+            bundlePath: "/System/Library/CoreServices/Spotlight.app",
+            activationPolicy: .accessory
+        ) == true)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.apple.Siri",
+            appName: "Siri",
+            bundlePath: "/System/Library/CoreServices/Siri.app",
+            activationPolicy: .accessory
+        ) == true)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.apple.SiriNCService",
+            appName: "SiriNCService",
+            bundlePath: nil,
+            activationPolicy: .prohibited
+        ) == true)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.google.GeminiMacOS",
+            appName: "Gemini",
+            bundlePath: "/Applications/Gemini.app",
+            activationPolicy: .regular
+        ) == false)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.apple.finder",
+            appName: "Finder",
+            bundlePath: "/System/Library/CoreServices/Finder.app",
+            activationPolicy: .regular
+        ) == false)
+        #expect(AXTextReader.isSystemOverlayApp(
+            bundleID: "com.example.background",
+            appName: "Background Helper",
+            bundlePath: nil,
+            activationPolicy: .prohibited
+        ) == false)
+
+        #expect(AXTextReader.shouldAcceptSystemWideFocusedElement(
+            expectedPID: 1516,
+            actualPID: 750,
+            isOverlay: true
+        ) == true)
+        #expect(AXTextReader.shouldAcceptSystemWideFocusedElement(
+            expectedPID: 1516,
+            actualPID: 750,
+            isOverlay: false
+        ) == false)
+        #expect(AXTextReader.shouldAcceptSystemWideFocusedElement(
+            expectedPID: 1516,
+            actualPID: 1516,
+            isOverlay: false
+        ) == true)
+        #expect(AXTextReader.shouldAcceptSystemWideFocusedElement(
+            expectedPID: nil,
+            actualPID: 750,
+            isOverlay: false
+        ) == true)
+    }
+
+    @Test func systemOverlaySingleLineFieldsPreferDirectAXInsertion() {
+        #expect(AXTextReader.shouldPreferDirectAXInsertion(
+            hostPID: 1516,
+            elementPID: 750,
+            isRemoteXPC: false,
+            isOverlay: true,
+            isSingleLine: true,
+            isInsideNativeModalSheet: false
+        ) == true)
+        #expect(AXTextReader.shouldPreferDirectAXInsertion(
+            hostPID: 1516,
+            elementPID: 1516,
+            isRemoteXPC: false,
+            isOverlay: false,
+            isSingleLine: true,
+            isInsideNativeModalSheet: false
+        ) == false)
+        #expect(AXTextReader.shouldPreferDirectAXInsertion(
+            hostPID: 1516,
+            elementPID: 999,
+            isRemoteXPC: true,
+            isOverlay: false,
+            isSingleLine: false,
+            isInsideNativeModalSheet: false
+        ) == true)
+        #expect(AXTextReader.shouldPreferDirectAXInsertion(
+            hostPID: 1516,
+            elementPID: 750,
+            isRemoteXPC: false,
+            isOverlay: true,
+            isSingleLine: false,
+            isInsideNativeModalSheet: false
+        ) == false)
     }
 
 }

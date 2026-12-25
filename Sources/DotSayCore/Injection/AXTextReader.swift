@@ -20,7 +20,11 @@ public enum AXTextReader {
 
     /// Apps where DotSay should assume a text field is ready for paste without probing Accessibility.
     /// Includes AX-restricted apps (WeChat), terminals, custom canvas editors, and remote desktop / VM clients.
-    public static func shouldAssumeEditableApp(bundleID: String?, appName: String? = nil) -> Bool {
+    public static func shouldAssumeEditableApp(
+        bundleID: String?,
+        appName: String? = nil,
+        executableName: String? = nil
+    ) -> Bool {
         if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
             return true
         }
@@ -40,18 +44,98 @@ public enum AXTextReader {
         return alwaysEditableHints.contains(where: { lowerBundle.contains($0) })
     }
 
+    /// Chromium installed web apps / PWA app-mode shims are generated `.app` bundles whose
+    /// executable is `app_mode_loader` and whose bundle ID is `<browser bundle id>.app.<id>`.
+    /// They have no `Contents/Frameworks`, and the shim process usually does not expose the
+    /// embedded web contents through Accessibility, so AX probing must not be used to decide
+    /// whether a text field is focused.
+    public static func isChromiumPWAApp(bundleID: String?, executableName: String? = nil) -> Bool {
+        if executableName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app_mode_loader" {
+            return true
+        }
+        let lower = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard lower.contains(".app.") else { return false }
+        let browserHints = [
+            "com.google.chrome",
+            "org.chromium",
+            "com.microsoft.edgemac",
+            "com.brave.browser",
+            "company.thebrowser.",
+            "com.vivaldi.",
+            "com.operasoftware.",
+            "com.citrolabs.ego"
+        ]
+        return browserHints.contains(where: { lower.contains($0) })
+    }
+
+    public static func isChromiumPWAApp(for app: NSRunningApplication?) -> Bool {
+        guard let app else { return false }
+        return isChromiumPWAApp(
+            bundleID: app.bundleIdentifier,
+            executableName: app.executableURL?.lastPathComponent
+        )
+    }
+
+    /// Decides whether DotSay should assume a focused editable field without a reliable AX tree.
+    /// PWA shims and system overlay hosts (Spotlight / Siri AI) can have no web-content AX tree or
+    /// report focus under a helper PID, so refusing to paste based on AX would wrongly copy-only.
+    public static func shouldAssumeEditableApp(
+        bundleID: String?,
+        appName: String?,
+        executableName: String?,
+        activationPolicy: NSApplication.ActivationPolicy?
+    ) -> Bool {
+        if shouldAssumeEditableApp(
+            bundleID: bundleID,
+            appName: appName,
+            executableName: executableName
+        ) {
+            return true
+        }
+        if isSystemOverlayApp(
+            bundleID: bundleID,
+            appName: appName,
+            activationPolicy: activationPolicy
+        ) {
+            return true
+        }
+        return isChromiumPWAApp(bundleID: bundleID, executableName: executableName)
+    }
+
+    /// Returns true when an AX element is only a container/window wrapper rather than an actual
+    /// control. Chromium PWA shims (`app_mode_loader`) can expose only their chrome through AX and
+    /// omit the embedded web contents; in that case a wrapper/nil focus must not be treated as
+    /// "no text input".
+    public static func isAXBlindContainer(_ element: AXUIElement) -> Bool {
+        let role = roleName(of: resolveEditableContainer(from: element))
+        return role == (kAXWindowRole as String)
+            || role == (kAXGroupRole as String)
+            || role == (kAXUnknownRole as String)
+            || role == "AXGenericElement"
+            || role == (kAXScrollAreaRole as String)
+    }
+
     /// Returns true only for Chromium / Electron apps that require `AXEnhancedUserInterface`
     /// or `AXManualAccessibility` to expose their Accessibility text trees.
     /// Prevents unnecessary AX mutations on native AppKit, Qt, password manager, and anti-automation apps.
     public static func shouldEnableEnhancedAccessibility(
         bundleID: String?,
         appName: String? = nil,
-        frameworkEntries: [String] = []
+        frameworkEntries: [String] = [],
+        executableName: String? = nil,
+        activationPolicy: NSApplication.ActivationPolicy? = nil
     ) -> Bool {
         if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
             return false
         }
         if ActiveContextReader.isPasswordManagerApp(bundleID: bundleID, appName: appName) {
+            return false
+        }
+        if isSystemOverlayApp(
+            bundleID: bundleID,
+            appName: appName,
+            activationPolicy: activationPolicy
+        ) {
             return false
         }
 
@@ -64,6 +148,7 @@ public enum AXTextReader {
             "company.thebrowser.",
             "com.vivaldi.",
             "com.operasoftware.",
+            "com.citrolabs.ego",
             "com.microsoft.vscode",
             "com.todesktop.",
             "com.tinyspeck.slackmacgap",
@@ -75,6 +160,10 @@ public enum AXTextReader {
             "com.alibaba.dingtalk"
         ]
         if chromiumBundleHints.contains(where: { lowerBundle.contains($0) }) {
+            return true
+        }
+
+        if isChromiumPWAApp(bundleID: bundleID, executableName: executableName) {
             return true
         }
 
@@ -139,7 +228,9 @@ public enum AXTextReader {
         guard shouldEnableEnhancedAccessibility(
             bundleID: app.bundleIdentifier,
             appName: app.localizedName,
-            frameworkEntries: frameworkEntries
+            frameworkEntries: frameworkEntries,
+            executableName: app.executableURL?.lastPathComponent,
+            activationPolicy: app.activationPolicy
         ) else {
             return
         }
@@ -218,6 +309,108 @@ public enum AXTextReader {
         )
     }
 
+    /// Returns true for system overlay / key-thief UI hosts such as Spotlight / Siri AI
+    /// (`com.apple.campo`) and other non-regular helper processes that can receive keyboard focus
+    /// while `NSWorkspace.frontmostApplication` still reports the previously frontmost app.
+    public static func isSystemOverlayApp(
+        bundleID: String?,
+        appName: String? = nil,
+        bundlePath: String? = nil,
+        activationPolicy: NSApplication.ActivationPolicy? = nil
+    ) -> Bool {
+        let lowerBundle = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerBundle == "com.apple.campo"
+            || lowerBundle == "com.apple.spotlight"
+            || lowerBundle == "com.apple.siri"
+            || lowerBundle == "com.apple.sirincservice"
+            || lowerBundle.hasPrefix("com.apple.spotlight.")
+            || lowerBundle.hasPrefix("com.apple.siri.") {
+            return true
+        }
+        let lowerName = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerName == "siri" || lowerName == "siri ai" || lowerName == "spotlight" {
+            return true
+        }
+        let lowerPath = bundlePath?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lowerPath.contains("/siri ai.app")
+            || lowerPath.contains("/spotlight.app")
+            || lowerPath.contains("/siri.app") {
+            return true
+        }
+        return false
+    }
+
+    public static func isSystemOverlayPID(_ pid: pid_t) -> Bool {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier,
+              let app = NSRunningApplication(processIdentifier: pid) else {
+            return false
+        }
+        if isRemoteXPCUIService(
+            bundleID: app.bundleIdentifier,
+            bundlePath: app.bundleURL?.path,
+            activationPolicy: app.activationPolicy
+        ) {
+            return false
+        }
+        return isSystemOverlayApp(
+            bundleID: app.bundleIdentifier,
+            appName: app.localizedName,
+            bundlePath: app.bundleURL?.path,
+            activationPolicy: app.activationPolicy
+        )
+    }
+
+    public static func shouldAcceptSystemWideFocusedElement(
+        expectedPID: pid_t?,
+        actualPID: pid_t,
+        isOverlay: Bool
+    ) -> Bool {
+        guard let expectedPID, expectedPID > 0 else { return true }
+        if actualPID == expectedPID { return true }
+        return isOverlay
+    }
+
+    public static func shouldPreferDirectAXInsertion(
+        for element: AXUIElement,
+        hostPID: pid_t?,
+        elementPID: pid_t? = nil,
+        isRemoteXPC: Bool = false,
+        isOverlay: Bool = false
+    ) -> Bool {
+        let resolvedPID = elementPID ?? self.elementPID(of: element)
+        let resolvedRemoteXPC = elementPID == nil && !isRemoteXPC
+            ? (resolvedPID.map(isRemoteXPCUIServicePID) ?? false)
+            : isRemoteXPC
+        let resolvedOverlay = elementPID == nil && !isOverlay
+            ? (resolvedPID.map(isSystemOverlayPID) ?? false)
+            : isOverlay
+        return shouldPreferDirectAXInsertion(
+            hostPID: hostPID,
+            elementPID: resolvedPID,
+            isRemoteXPC: resolvedRemoteXPC,
+            isOverlay: resolvedOverlay,
+            isSingleLine: isSingleLineTextElement(element),
+            isInsideNativeModalSheet: isInsideNativeModalSheet(element)
+        )
+    }
+
+    public static func shouldPreferDirectAXInsertion(
+        hostPID: pid_t?,
+        elementPID: pid_t?,
+        isRemoteXPC: Bool,
+        isOverlay: Bool,
+        isSingleLine: Bool,
+        isInsideNativeModalSheet: Bool
+    ) -> Bool {
+        if isRemoteXPC, let elPID = elementPID, elPID != hostPID {
+            return true
+        }
+        if isOverlay {
+            return isSingleLine
+        }
+        return isSingleLine && isInsideNativeModalSheet
+    }
+
     public static func focusedElement(for pid: pid_t? = nil) -> AXUIElement? {
         if let pid = pid, isAccessibilityRestrictedPID(pid) {
             return nil
@@ -228,10 +421,16 @@ public enum AXTextReader {
             if let expectedPID = pid, expectedPID > 0 {
                 var actualPID: pid_t = 0
                 if AXUIElementGetPid(el, &actualPID) == .success {
-                    if actualPID == expectedPID {
+                    let remoteXPC = isRemoteXPCUIServicePID(actualPID)
+                    let overlay = isSystemOverlayPID(actualPID)
+                    if shouldAcceptSystemWideFocusedElement(
+                        expectedPID: expectedPID,
+                        actualPID: actualPID,
+                        isOverlay: overlay
+                    ) {
                         return el
                     }
-                    if isRemoteXPCUIServicePID(actualPID) {
+                    if remoteXPC {
                         let match = matchRemoteServiceHost(
                             serviceName: NSRunningApplication(processIdentifier: actualPID)?.localizedName,
                             hostAppName: NSRunningApplication(processIdentifier: expectedPID)?.localizedName
@@ -455,15 +654,6 @@ public enum AXTextReader {
         return false
     }
 
-    public static func shouldPreferDirectAXInsertion(for element: AXUIElement, hostPID: pid_t?) -> Bool {
-        if let elPID = elementPID(of: element),
-           isRemoteXPCUIServicePID(elPID),
-           elPID != hostPID {
-            return true
-        }
-        return isSingleLineTextElement(element) && isInsideNativeModalSheet(element)
-    }
-
     public static func spliceUTF16(_ base: String, utf16Range: Range<Int>, replacement: String) -> String {
         let ns = base as NSString
         let totalLen = ns.length
@@ -521,7 +711,12 @@ public enum AXTextReader {
             return true
         }
 
-        if shouldAssumeEditableApp(bundleID: frontApp?.bundleIdentifier, appName: frontApp?.localizedName) {
+        if shouldAssumeEditableApp(
+            bundleID: frontApp?.bundleIdentifier,
+            appName: frontApp?.localizedName,
+            executableName: frontApp?.executableURL?.lastPathComponent,
+            activationPolicy: frontApp?.activationPolicy
+        ) {
             return true
         }
 
@@ -531,10 +726,24 @@ public enum AXTextReader {
 
         enableEnhancedAccessibilityIfNeeded(pid: pid)
         guard let focused = focusedElement(for: pid) else {
-            return false
+            // Chromium PWA shims often expose no web-content AX tree; assume an input is ready
+            // instead of copying to the clipboard.
+            return isChromiumPWAApp(
+                bundleID: frontApp?.bundleIdentifier,
+                executableName: frontApp?.executableURL?.lastPathComponent
+            )
         }
 
-        return isElementEditable(focused)
+        if isElementEditable(focused) {
+            return true
+        }
+        if isChromiumPWAApp(
+            bundleID: frontApp?.bundleIdentifier,
+            executableName: frontApp?.executableURL?.lastPathComponent
+        ), isAXBlindContainer(focused) {
+            return true
+        }
+        return false
     }
 
     public static func isElementEditable(_ element: AXUIElement) -> Bool {
