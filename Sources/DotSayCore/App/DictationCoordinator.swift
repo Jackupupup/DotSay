@@ -37,6 +37,7 @@ public final class DictationCoordinator: ObservableObject {
     private let historyURL: URL
 
     private var activeASRSession: StreamingASRSession?
+    private var activePrePolisher: SpeculativeLLMPrePolisher?
     private let pcmBufferLock = NSLock()
     private var recordedPCM = Data()
     private var sessionSoundGeneration: UInt64 = 0
@@ -311,6 +312,8 @@ public final class DictationCoordinator: ObservableObject {
         tailStopTask = nil
         activePipelineTask?.cancel()
         activePipelineTask = nil
+        activePrePolisher?.cancel()
+        activePrePolisher = nil
         sessionSoundGeneration &+= 1
         let startGeneration = sessionSoundGeneration
         audioDucker.restoreImmediately()
@@ -329,9 +332,21 @@ public final class DictationCoordinator: ObservableObject {
 
         var streamingSession: StreamingASRSession?
         if let primary = configStore.config.primaryASRProfile, primary.kind == .doubaoStreaming {
+            let prePolisher: SpeculativeLLMPrePolisher?
+            if willUseLLM && configStore.config.llmPipeline.speculativePrePolish {
+                prePolisher = SpeculativeLLMPrePolisher(
+                    pipeline: configStore.config.llmPipeline,
+                    context: pendingContext
+                )
+            } else {
+                prePolisher = nil
+            }
+            activePrePolisher = prePolisher
+
             let doubao = DoubaoStreamingASRSession(profile: primary)
-            doubao.start { [weak self] partial in
+            doubao.start { [weak self, weak prePolisher] partial in
                 self?.hudController.updatePartialText(partial)
+                prePolisher?.updatePartialText(partial)
             }
             streamingSession = doubao
         }
@@ -373,6 +388,8 @@ public final class DictationCoordinator: ObservableObject {
             audioDucker.restore()
             streamingSession?.cancel()
             activeASRSession = nil
+            activePrePolisher?.cancel()
+            activePrePolisher = nil
             clearRecordedPCM()
             stateMachine.reset()
             inputMonitor.setBusy(false)
@@ -423,6 +440,8 @@ public final class DictationCoordinator: ObservableObject {
             audioDucker.restore()
             activeASRSession?.cancel()
             activeASRSession = nil
+            activePrePolisher?.cancel()
+            activePrePolisher = nil
             pendingContext = nil
             stateMachine.completeProcessing()
             inputMonitor.setBusy(false)
@@ -435,6 +454,7 @@ public final class DictationCoordinator: ObservableObject {
         iconState = .processing
         statusText = "识别中…"
         hudController.showProcessing(stage: "识别中")
+        activePrePolisher?.notifyRecordingFinishing()
 
         tailStopTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.releaseTailBufferNs)
@@ -452,6 +472,7 @@ public final class DictationCoordinator: ObservableObject {
             let fullPCM = self.takeRecordedPCM(tail: remainingPCM)
             let streamingSession = self.activeASRSession
             self.activeASRSession = nil
+            let prePolisher = self.activePrePolisher
             let capturedContext = self.pendingContext
             self.pendingContext = nil
 
@@ -474,6 +495,10 @@ public final class DictationCoordinator: ObservableObject {
 
             if fullPCM.isEmpty || !hadNonZeroAudio {
                 streamingSession?.cancel()
+                prePolisher?.cancel()
+                if self.activePrePolisher === prePolisher {
+                    self.activePrePolisher = nil
+                }
                 self.stateMachine.completeProcessing()
                 self.inputMonitor.setBusy(false)
                 let occupied = wasCallCoexistence
@@ -501,7 +526,8 @@ public final class DictationCoordinator: ObservableObject {
                 streamingSession: streamingSession,
                 capturedContext: capturedContext,
                 stopTimestamp: stopTimestamp,
-                requireProcessingState: true
+                requireProcessingState: true,
+                prePolisher: prePolisher
             )
         }
     }
@@ -533,7 +559,8 @@ public final class DictationCoordinator: ObservableObject {
                 streamingSession: nil,
                 capturedContext: latest.context,
                 stopTimestamp: Date(),
-                requireProcessingState: true
+                requireProcessingState: true,
+                prePolisher: nil
             )
         }
     }
@@ -544,8 +571,15 @@ public final class DictationCoordinator: ObservableObject {
         streamingSession: StreamingASRSession?,
         capturedContext: ActiveInputContext?,
         stopTimestamp: Date,
-        requireProcessingState: Bool
+        requireProcessingState: Bool,
+        prePolisher: SpeculativeLLMPrePolisher? = nil
     ) async {
+        defer {
+            prePolisher?.cancel()
+            if self.activePrePolisher === prePolisher {
+                self.activePrePolisher = nil
+            }
+        }
         let cfg = configStore.config
         do {
             let asrResult = try await ASRFailoverExecutor.execute(
@@ -562,6 +596,10 @@ public final class DictationCoordinator: ObservableObject {
             )
 
             guard !requireProcessingState || self.stateMachine.state == .processing else { return }
+
+            if asrResult.didFallback {
+                prePolisher?.cancel()
+            }
 
             guard !asrResult.text.isEmpty else {
                 self.hasRetryableFailedAudio = false
@@ -586,32 +624,65 @@ public final class DictationCoordinator: ObservableObject {
             var usedLLMProviderName: String?
             var llmElapsed: Double?
             var warningMessage: String?
+            var prePolishOutcome = "none"
 
             if cfg.llmPipeline.enabled {
                 let hasLLM = cfg.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
                 if hasLLM {
-                    self.statusText = "AI 润色中"
-                    self.hudController.showProcessing(stage: "AI 润色中")
                     let llmStart = Date()
-                    let llmResult = await LLMCorrector.correctWithFailover(
-                        text: asrResult.text,
-                        pipeline: cfg.llmPipeline,
-                        context: capturedContext,
-                        onSwitchingProvider: { [weak self] backupName in
-                            Task { @MainActor [weak self] in
-                                self?.statusText = "切换 \(backupName)…"
-                                self?.hudController.showProcessing(stage: "切换 \(backupName)…")
-                            }
+                    var llmResult: LLMCorrectionResult?
+
+                    if !asrResult.didFallback, let prePolisher = prePolisher {
+                        let alreadyCached = prePolisher.hasReadyResult(
+                            for: asrResult.text,
+                            currentPipeline: cfg.llmPipeline
+                        )
+                        if !alreadyCached {
+                            self.statusText = "AI 润色中"
+                            self.hudController.showProcessing(stage: "AI 润色中")
                         }
-                    )
+                        if let resolved = await prePolisher.resolve(
+                            finalASRText: asrResult.text,
+                            currentPipeline: cfg.llmPipeline
+                        ) {
+                            llmResult = resolved.correction
+                            prePolishOutcome = resolved.hitKind.rawValue
+                        } else {
+                            guard !requireProcessingState || self.stateMachine.state == .processing else { return }
+                            if alreadyCached {
+                                self.statusText = "AI 润色中"
+                                self.hudController.showProcessing(stage: "AI 润色中")
+                            }
+                            prePolishOutcome = "miss"
+                        }
+                    }
+
+                    if llmResult == nil {
+                        self.statusText = "AI 润色中"
+                        self.hudController.showProcessing(stage: "AI 润色中")
+                        llmResult = await LLMCorrector.correctWithFailover(
+                            text: asrResult.text,
+                            pipeline: cfg.llmPipeline,
+                            context: capturedContext,
+                            onSwitchingProvider: { [weak self] backupName in
+                                Task { @MainActor [weak self] in
+                                    self?.statusText = "切换 \(backupName)…"
+                                    self?.hudController.showProcessing(stage: "切换 \(backupName)…")
+                                }
+                            }
+                        )
+                    }
+
                     llmElapsed = Date().timeIntervalSince(llmStart)
-                    if llmResult.allFailed {
-                        warningMessage = "AI 失败，已输出原文"
-                    } else {
-                        finalText = llmResult.text
-                        usedLLMProviderName = llmResult.providerName
-                        if llmResult.didFallback {
-                            usedFallback = true
+                    if let result = llmResult {
+                        if result.allFailed {
+                            warningMessage = "AI 失败，已输出原文"
+                        } else {
+                            finalText = result.text
+                            usedLLMProviderName = result.providerName
+                            if result.didFallback {
+                                usedFallback = true
+                            }
                         }
                     }
                 }
@@ -626,10 +697,11 @@ public final class DictationCoordinator: ObservableObject {
             let elapsed = Date().timeIntervalSince(stopTimestamp)
             let llmTimingLabel = llmElapsed.map { String(format: "%.2fs", $0) } ?? "skipped"
             NSLog(
-                "[DotSay] Pipeline completed: total=%.2fs, asr=%.2fs, llm=%@, asrModel=%@, llmModel=%@",
+                "[DotSay] Pipeline completed: total=%.2fs, asr=%.2fs, llm=%@, prePolish=%@, asrModel=%@, llmModel=%@",
                 elapsed,
                 asrElapsed,
                 llmTimingLabel,
+                prePolishOutcome,
                 asrResult.providerName,
                 usedLLMProviderName ?? "none"
             )
@@ -726,6 +798,8 @@ public final class DictationCoordinator: ObservableObject {
         pendingContext = nil
         activeASRSession?.cancel()
         activeASRSession = nil
+        activePrePolisher?.cancel()
+        activePrePolisher = nil
         audioDucker.restore()
         stateMachine.reset()
         inputMonitor.setBusy(false)
@@ -772,6 +846,8 @@ public final class DictationCoordinator: ObservableObject {
         }
         activeASRSession?.cancel()
         activeASRSession = nil
+        activePrePolisher?.cancel()
+        activePrePolisher = nil
         pendingContext = nil
         stateMachine.reset()
         inputMonitor.setBusy(false)

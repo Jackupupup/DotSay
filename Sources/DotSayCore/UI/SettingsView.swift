@@ -529,6 +529,34 @@ public struct SettingsView: View {
                 }
                 .opacity(isAIActive ? 1.0 : 0.52)
 
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("停顿预润色")
+                            .font(.subheadline.weight(.semibold))
+                        Text("使用流式听写时，在说话停顿或松手瞬间提前润色，减少松手后的等待时间（长句多次停顿可能略增少量 API 调用）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Toggle("", isOn: binding(\.llmPipeline.speculativePrePolish))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(!isAIActive)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                )
+                .opacity(isAIActive ? 1.0 : 0.52)
+
                 promptSection
                     .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.65)
             }
