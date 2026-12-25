@@ -5,6 +5,15 @@ import Testing
 
 @Suite("SmartPasterInjection")
 struct SmartPasterInjectionTests {
+    @Test func distinguishesUncertainFocusFromKnownControls() {
+        #expect(AXTextReader.classifyFocusedInput(role: nil, isEditable: false) == .unknown)
+        for role in ["unknown", "AXWebArea", "AXGroup", "AXStaticText", "AXWindow", "AXLayoutArea"] {
+            #expect(AXTextReader.classifyFocusedInput(role: role, isEditable: false) == .unknown)
+        }
+        #expect(AXTextReader.classifyFocusedInput(role: "AXGroup", isEditable: true) == .editable)
+        #expect(AXTextReader.classifyFocusedInput(role: "AXButton", isEditable: false) == .noneditable)
+    }
+
     @Test func detectsRemoteXPCUIServicesAndExcludesRegularApps() {
         #expect(AXTextReader.isRemoteXPCUIService(
             bundleID: "com.apple.appkit.xpc.openAndSavePanelService",

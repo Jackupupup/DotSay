@@ -1034,7 +1034,7 @@ public struct SettingsView: View {
 
             Section("上屏与胶囊") {
                 Toggle("完成后胶囊显示耗时", isOn: binding(\.behavior.showElapsedTime))
-                Toggle("无输入框时自动复制到剪贴板", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
+                Toggle("无输入框或焦点不明时保留剪贴板副本", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
             }
 
             Section {

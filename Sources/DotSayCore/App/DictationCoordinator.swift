@@ -724,11 +724,13 @@ public final class DictationCoordinator: ObservableObject {
                 asrResult.providerName,
                 usedLLMProviderName ?? "none"
             )
-            let editableInput = AXTextReader.hasFocusedEditableInput()
-            var didCopyOnly = cfg.behavior.copyToClipboardWhenNoTextInput && !editableInput
+            let focusedInput = AXTextReader.focusedInputState()
+            let clipboardFallbackEnabled = cfg.behavior.copyToClipboardWhenNoTextInput
+            var didCopyOnly = clipboardFallbackEnabled && focusedInput == .noneditable
+            let keepClipboardAfterPaste = clipboardFallbackEnabled && focusedInput == .unknown
             diagnostics.recordFocus("delivery_decision", session: session, extra: [
-                "editableInput": String(editableInput),
-                "copyWhenNoInput": String(cfg.behavior.copyToClipboardWhenNoTextInput),
+                "focusedInput": focusedInput.rawValue,
+                "copyWhenNoInput": String(clipboardFallbackEnabled),
                 "chars": String(finalText.count),
                 "elapsedMs": String(Int(elapsed * 1000)),
                 "prePolish": prePolishOutcome,
@@ -743,7 +745,8 @@ public final class DictationCoordinator: ObservableObject {
                     let pasteResult = await SmartPaster.insertSanitized(
                         finalText,
                         restoreDelayMs: cfg.behavior.pasteRestoreDelayMs,
-                        diagnosticSession: session
+                        diagnosticSession: session,
+                        keepClipboardAfterPaste: keepClipboardAfterPaste
                     )
                     if pasteResult.method == .copiedFallback {
                         didCopyOnly = true

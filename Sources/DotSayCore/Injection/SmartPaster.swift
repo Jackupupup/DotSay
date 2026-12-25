@@ -178,7 +178,12 @@ public enum SmartPaster {
 
     @MainActor
     @discardableResult
-    public static func insertSanitized(_ text: String, restoreDelayMs: Int = 200, diagnosticSession: UUID? = nil) async -> PasteResult {
+    public static func insertSanitized(
+        _ text: String,
+        restoreDelayMs: Int = 200,
+        diagnosticSession: UUID? = nil,
+        keepClipboardAfterPaste: Bool = false
+    ) async -> PasteResult {
         let session = diagnosticSession ?? UUID()
         let diagnostics = DiagnosticLogStore.shared
         func result(_ text: String, _ method: PasteDeliveryMethod, _ outcome: String) -> PasteResult {
@@ -270,6 +275,12 @@ public enum SmartPaster {
             copyOnly(sanitized)
             logger.notice("Skipped Cmd+V because secure event input is enabled chars=\(sanitized.count, privacy: .public)")
             return result(sanitized, .copiedFallback, "secure_event_input")
+        }
+
+        if keepClipboardAfterPaste {
+            copyOnly(sanitized)
+            postCommandV()
+            return result(sanitized, .commandV, "sent_unverified_clipboard_retained")
         }
 
         paste(sanitized, restoreDelayMs: restoreDelayMs)

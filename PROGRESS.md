@@ -1,5 +1,13 @@
 # DotSay 项目进度
 
+## 2026-12-26 · 通用上屏焦点判断
+
+- 本地诊断显示，Gemini 编辑旧消息时系统未返回焦点控件，旧逻辑因此跳过粘贴。改用通用判断，区分可编辑控件、明确的非文本控件和焦点不明。
+- 焦点不明时也尝试粘贴。开启剪贴板兜底时，听写结果会留在剪贴板。诊断日志记录焦点判断和粘贴尝试，便于继续追踪不同应用中的反馈。
+- 更新 `AXTextReader.swift`、`DictationCoordinator.swift`、`SmartPaster.swift`、`DiagnosticLogStore.swift`、`SettingsView.swift`、两份 README 和 `SmartPasterInjectionTests.swift`。
+- 172 项测试通过。已构建并签名 arm64 Release，覆盖本地 `/Applications/DotSay.app` 后重新启动，校验安装的二进制与构建产物一致。旧版保留在系统临时目录。
+- 下一步是在 Gemini 的旧消息编辑框及其他自定义编辑器中验证实际粘贴。
+
 ## 2026-12-26
 
 - 豆包流式听写支持停顿预润色，可在「设置 → 模型 → AI 处理模型」切换，默认开启。识别结束时，应用会检查最终文本是否仍与预润色内容匹配，再决定是否复用结果。
