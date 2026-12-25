@@ -298,6 +298,7 @@ public final class LLMCorrector {
         )
         let deadline = Date().addingTimeInterval(totalBudget)
         for (index, profile) in candidates.enumerated() {
+            if Task.isCancelled { break }
             let remaining = deadline.timeIntervalSinceNow
             guard index == 0 || remaining > 2.0 else {
                 NSLog("[DotSay] LLM pipeline budget exhausted before profile '%@'; stopping failover.", profile.name)
@@ -327,6 +328,7 @@ public final class LLMCorrector {
                     )
                 }
             } catch {
+                if Task.isCancelled { break }
                 NSLog("[DotSay] LLM profile '%@' failed: %@", profile.name, LogSanitizer.safeErrorSummary(error))
             }
         }

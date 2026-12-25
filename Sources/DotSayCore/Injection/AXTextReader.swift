@@ -695,20 +695,30 @@ public enum AXTextReader {
         return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
-    /// Conservatively checks whether the currently focused element accepts text input.
-    /// Returns `false` when no editable element is focused (e.g. Finder desktop, blank browser page,
-    /// read-only views) so DotSay safely copies to clipboard instead of sending a stray Cmd+V.
     public static func hasFocusedEditableInput() -> Bool {
-        guard PermissionManager.accessibilityGranted else { return true }
+        if !PermissionManager.accessibilityGranted { return true }
+        if !Thread.isMainThread,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            return true
+        }
+        return focusedInputState() == .editable
+    }
+
+    enum FocusedInputState: String {
+        case editable
+        case noneditable
+        case unknown
+    }
+
+    static func focusedInputState() -> FocusedInputState {
+        guard PermissionManager.accessibilityGranted else { return .unknown }
 
         let frontApp = NSWorkspace.shared.frontmostApplication
         if frontApp?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            if Thread.isMainThread {
-                return MainActor.assumeIsolated {
-                    NSApp.keyWindow?.firstResponder is NSText
-                }
+            guard Thread.isMainThread else { return .unknown }
+            return MainActor.assumeIsolated {
+                NSApp.keyWindow?.firstResponder is NSText ? .editable : .noneditable
             }
-            return true
         }
 
         if shouldAssumeEditableApp(
@@ -717,33 +727,33 @@ public enum AXTextReader {
             executableName: frontApp?.executableURL?.lastPathComponent,
             activationPolicy: frontApp?.activationPolicy
         ) {
-            return true
+            return .editable
         }
 
         guard let pid = frontApp?.processIdentifier, pid > 0 else {
-            return false
+            return .noneditable
         }
 
         enableEnhancedAccessibilityIfNeeded(pid: pid)
-        guard let focused = focusedElement(for: pid) else {
-            // Chromium PWA shims often expose no web-content AX tree; assume an input is ready
-            // instead of copying to the clipboard.
-            return isChromiumPWAApp(
-                bundleID: frontApp?.bundleIdentifier,
-                executableName: frontApp?.executableURL?.lastPathComponent
-            )
-        }
+        let focused = focusedElement(for: pid)
+        return classifyFocusedInput(
+            role: focused.map { roleName(of: resolveEditableContainer(from: $0)) },
+            isEditable: focused.map(isElementEditable) ?? false
+        )
+    }
 
-        if isElementEditable(focused) {
-            return true
+    /// A wrapper or text leaf can be reported in place of the actual keyboard focus.
+    /// Only a recognized non-text control is enough to skip a paste attempt.
+    static func classifyFocusedInput(role: String?, isEditable: Bool) -> FocusedInputState {
+        if isEditable { return .editable }
+        switch role {
+        case "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+             "AXMenuItem", "AXSlider", "AXScrollBar", "AXStepper", "AXDisclosureTriangle",
+             "AXIncrementor", "AXSwitch":
+            return .noneditable
+        default:
+            return .unknown
         }
-        if isChromiumPWAApp(
-            bundleID: frontApp?.bundleIdentifier,
-            executableName: frontApp?.executableURL?.lastPathComponent
-        ), isAXBlindContainer(focused) {
-            return true
-        }
-        return false
     }
 
     public static func isElementEditable(_ element: AXUIElement) -> Bool {

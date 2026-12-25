@@ -1173,15 +1173,33 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var systemPrompt: String
     public var profiles: [LLMProfile]
+    public var speculativePrePolish: Bool
 
     public init(
         enabled: Bool = true,
         systemPrompt: String = LLMConfig.defaultSystemPrompt,
-        profiles: [LLMProfile] = [.bailianDefault()]
+        profiles: [LLMProfile] = [.bailianDefault()],
+        speculativePrePolish: Bool = true
     ) {
         self.enabled = enabled
         self.systemPrompt = systemPrompt
         self.profiles = profiles
+        self.speculativePrePolish = speculativePrePolish
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case systemPrompt
+        case profiles
+        case speculativePrePolish
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try container.decode(Bool.self, forKey: .enabled)
+        self.systemPrompt = try container.decode(String.self, forKey: .systemPrompt)
+        self.profiles = try container.decode([LLMProfile].self, forKey: .profiles)
+        self.speculativePrePolish = try container.decodeIfPresent(Bool.self, forKey: .speculativePrePolish) ?? true
     }
 
     /// Indicates whether a non-empty user style prompt is configured.
