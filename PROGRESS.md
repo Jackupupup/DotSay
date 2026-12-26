@@ -130,3 +130,9 @@
 - `SettingsWindowController.swift` 恢复 toolbar pane 选择和标题同步，窗口改为 `.titled + .closable`，禁用最小化 / 缩放，默认内容尺寸 `760×600`。复核截图显示交通灯状态、toolbar active item 和模型页层级符合 macOS 设置窗口习惯。
 - 验证：`swift test` 162 项测试（20 个套件）全部通过；`./scripts/build_app.sh --native` 构建、签名校验通过。未覆盖 `/Applications/DotSay.app`。
 - 下一步：用户在菜单栏打开工作区新版设置，重点验收浅色 / 深色外观、模型页滚动和各 pane 切换。
+
+## 2026-12-27 · UI 新版安装并推送 main
+
+- 已将 `build/DotSay.app` 覆盖安装到 `/Applications/DotSay.app`，旧版备份在 `/tmp/DotSay.app-backup.4fw4j1/`。
+- 已核对安装版与构建产物二进制 SHA-256 一致，签名验证通过，版本为 `0.2.0` / 构建号 `10`，运行进程路径为 `/Applications/DotSay.app/Contents/MacOS/DotSay`。
+- UI 提交 `cef637f` 已推送到远端 `main`。
