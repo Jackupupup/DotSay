@@ -1,543 +1,82 @@
 import Foundation
 import CoreGraphics
 import AppKit
-import os
+
+public final class TapContext {
+    public let generation: UInt64
+    public init(generation: UInt64) { self.generation = generation }
+}
+
+public enum EventTapValidation {
+    public static func accepts(mask: CGEventMask, required: CGEventMask) -> Bool {
+        (mask & required) == required
+    }
+}
 
 public final class GlobalInputMonitor {
-    private static let logger = Logger(subsystem: "com.dotsay.app", category: "InputMonitor")
-    public enum TapMode: Equatable, Sendable {
-        case stopped
-        case listenOnly
-        case active
-
-        public var displayText: String {
-            switch self {
-            case .active: return "运行中（完整拦截）"
-            case .listenOnly: return "仅监听（需授予辅助功能）"
-            case .stopped: return "未启动"
-            }
-        }
+    public enum TapMode: Equatable, Sendable { case stopped, listenOnly, active
+        public var displayText: String { switch self { case .stopped: "未启动"; case .listenOnly: "仅监听（需授予辅助功能）"; case .active: "运行中（完整拦截）" } }
     }
-
     public var onPressDown: ((TriggerSource) -> Void)?
     public var onPressUp: ((TriggerSource) -> Void)?
     public var onCancel: (() -> Void)?
     public var onChordedKey: (() -> Void)?
     public var onTapStatusChanged: ((TapMode) -> Void)?
-
     public private(set) var tapMode: TapMode = .stopped
     public var isRunning: Bool { tapMode != .stopped }
+    private let lock = NSLock()
+    private var config = TriggerConfig()
+    private var busy = false
+    private var recognizer = InputTriggerRecognizer()
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var thread: Thread?
+    private var runLoop: CFRunLoop?
+    private var capturingMouse = false
+    private var mouseHandler: ((MouseTriggerButton) -> Void)?
+    private var generation: UInt64 = 0
+    private var tapContext: TapContext?
 
-    private let stateLock = NSLock()
-    private var config: TriggerConfig = TriggerConfig()
-    private var isRecordingOrBusy = false
-    private var isCapturingShortcut = false
-    private var isCapturingMouseButton = false
-    private var mouseButtonCaptureHandler: ((MouseTriggerButton) -> Void)?
+    public init() {}
+    deinit { stop() }
+    public func updateConfig(_ value: TriggerConfig) { lock.lock(); config = value; lock.unlock() }
+    public func setBusy(_ value: Bool) { lock.lock(); busy = value; lock.unlock() }
+    public func setCapturingShortcut(_ value: Bool) { lock.lock(); recognizer.setCapturingShortcut(value); lock.unlock() }
+    public func startCapturingMouseButton(onCaptured: @escaping (MouseTriggerButton) -> Void) { lock.lock(); capturingMouse = true; mouseHandler = onCaptured; recognizer.setCapturingMouse(true); lock.unlock() }
+    public func stopCapturingMouseButton() { lock.lock(); capturingMouse = false; mouseHandler = nil; recognizer.setCapturingMouse(false); lock.unlock() }
 
-    private var keyboardDownActive = false
-    private var mouseDownActive = false
-    private var hidMouseDownActive = false
-    private var lastHIDMouseUpTime: CFAbsoluteTime = 0
-    private var swallowNextEscUp = false
-
-    private static let hidSyntheticCGEventSuppressSeconds: CFAbsoluteTime = 0.40
-
-    private let logitechHIDMonitor = LogitechHIDMonitor()
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
-
-    public init() {
-        logitechHIDMonitor.onButtonDown = { [weak self] button in
-            self?.handleHIDMouseDown(button)
+    @discardableResult public func start() -> Bool {
+        guard tapMode == .stopped else { return true }
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue) | (1 << CGEventType.otherMouseDown.rawValue) | (1 << CGEventType.otherMouseUp.rawValue) | (1 << CGEventType.otherMouseDragged.rawValue)
+        generation &+= 1
+        tapContext = TapContext(generation: generation)
+        let info = Unmanaged.passUnretained(self).toOpaque()
+        guard let created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: Self.callback, userInfo: info) ?? CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask, callback: Self.callback, userInfo: info) else { tapMode = .stopped; onTapStatusChanged?(.stopped); return false }
+        guard EventTapValidation.accepts(mask: mask, required: mask) else { CFMachPortInvalidate(created); return false }
+        tap = created; tapMode = .active
+        thread = Thread { [weak self] in
+            guard let self else { return }
+            let rl = CFRunLoopGetCurrent(); self.runLoop = rl
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0); self.source = source
+            if let source { CFRunLoopAddSource(rl, source, .commonModes) }
+            CGEvent.tapEnable(tap: created, enable: true); CFRunLoopRun()
         }
-        logitechHIDMonitor.onButtonUp = { [weak self] button in
-            self?.handleHIDMouseUp(button)
-        }
-        logitechHIDMonitor.onAnyControlDown = { [weak self] cid in
-            self?.handleHIDAnyControlDown(cid)
-        }
+        thread?.name = "com.dotsay.input-tap"; thread?.qualityOfService = .userInteractive; thread?.start()
+        onTapStatusChanged?(.active); return true
     }
-
-    deinit {
-        stop()
+    public func stop() { guard tapMode != .stopped else { return }; if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }; if let rl = runLoop { CFRunLoopStop(rl) }; tap = nil; source = nil; thread = nil; runLoop = nil; tapContext = nil; tapMode = .stopped; lock.lock(); recognizer.reset(); lock.unlock(); onTapStatusChanged?(.stopped) }
+    private static let callback: CGEventTapCallBack = { _, type, event, refcon in
+        guard let refcon else { return Unmanaged.passUnretained(event) }
+        return Unmanaged<GlobalInputMonitor>.fromOpaque(refcon).takeUnretainedValue().handle(type, event)
     }
-
-    public func updateConfig(_ newConfig: TriggerConfig) {
-        stateLock.lock()
-        config = newConfig
-        if !newConfig.mouseEnabled {
-            mouseDownActive = false
-            hidMouseDownActive = false
-        }
-        if newConfig.hotkey == nil {
-            keyboardDownActive = false
-        }
-        stateLock.unlock()
-        logitechHIDMonitor.updateTargetButton(newConfig.mouseEnabled ? newConfig.mouseButton : nil)
-    }
-
-    public func setBusy(_ busy: Bool) {
-        stateLock.lock()
-        isRecordingOrBusy = busy
-        stateLock.unlock()
-    }
-
-    public func setCapturingShortcut(_ capturing: Bool) {
-        stateLock.lock()
-        isCapturingShortcut = capturing
-        if capturing {
-            keyboardDownActive = false
-            mouseDownActive = false
-            hidMouseDownActive = false
-        }
-        stateLock.unlock()
-    }
-
-    public func startCapturingMouseButton(onCaptured: @escaping (MouseTriggerButton) -> Void) {
-        stateLock.lock()
-        isCapturingMouseButton = true
-        mouseButtonCaptureHandler = onCaptured
-        mouseDownActive = false
-        hidMouseDownActive = false
-        stateLock.unlock()
-    }
-
-    public func stopCapturingMouseButton() {
-        stateLock.lock()
-        isCapturingMouseButton = false
-        mouseButtonCaptureHandler = nil
-        stateLock.unlock()
-    }
-
-    @discardableResult
-    public func start() -> Bool {
-        if tapMode != .stopped { return true }
-
-        let mask: CGEventMask =
-            (1 << CGEventType.keyDown.rawValue) |
-            (1 << CGEventType.keyUp.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.otherMouseDown.rawValue) |
-            (1 << CGEventType.otherMouseUp.rawValue) |
-            (1 << CGEventType.otherMouseDragged.rawValue)
-
-        let userInfo = Unmanaged.passUnretained(self).toOpaque()
-        var resolvedMode: TapMode = .stopped
-        var tapLocationLabel = "none"
-        var createdTap: CFMachPort?
-
-        if let activeHIDTap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: GlobalInputMonitor.eventTapCallback,
-            userInfo: userInfo
-        ) {
-            createdTap = activeHIDTap
-            resolvedMode = .active
-            tapLocationLabel = "HID"
-        } else if let activeSessionTap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: GlobalInputMonitor.eventTapCallback,
-            userInfo: userInfo
-        ) {
-            createdTap = activeSessionTap
-            resolvedMode = .active
-            tapLocationLabel = "Session"
-        } else if let passiveHIDTap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: GlobalInputMonitor.eventTapCallback,
-            userInfo: userInfo
-        ) {
-            createdTap = passiveHIDTap
-            resolvedMode = .listenOnly
-            tapLocationLabel = "HID"
-        } else if let passiveSessionTap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: GlobalInputMonitor.eventTapCallback,
-            userInfo: userInfo
-        ) {
-            createdTap = passiveSessionTap
-            resolvedMode = .listenOnly
-            tapLocationLabel = "Session"
-        }
-
-        guard let tap = createdTap else {
-            tapMode = .stopped
-            onTapStatusChanged?(.stopped)
-            return false
-        }
-
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        eventTap = tap
-        runLoopSource = source
-
-        if let source = source {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        CGEvent.tapEnable(tap: tap, enable: true)
-        tapMode = resolvedMode
-        stateLock.lock()
-        let currentConfig = config
-        stateLock.unlock()
-        logitechHIDMonitor.updateTargetButton(currentConfig.mouseEnabled ? currentConfig.mouseButton : nil)
-        logitechHIDMonitor.start()
-        Self.logger.notice("Started mode=\(resolvedMode.displayText, privacy: .public) loc=\(tapLocationLabel, privacy: .public)")
-        onTapStatusChanged?(resolvedMode)
-        return true
-    }
-
-    public func stop() {
-        guard tapMode != .stopped || eventTap != nil else { return }
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        eventTap = nil
-        runLoopSource = nil
-        tapMode = .stopped
-
-        logitechHIDMonitor.stop()
-
-        stateLock.lock()
-        keyboardDownActive = false
-        mouseDownActive = false
-        hidMouseDownActive = false
-        isCapturingMouseButton = false
-        mouseButtonCaptureHandler = nil
-        lastHIDMouseUpTime = 0
-        swallowNextEscUp = false
-        stateLock.unlock()
-        onTapStatusChanged?(.stopped)
-    }
-
-    private static let eventTapCallback: CGEventTapCallBack = { proxy, type, event, refcon in
-        guard let refcon = refcon else {
-            return Unmanaged.passUnretained(event)
-        }
-        let monitor = Unmanaged<GlobalInputMonitor>.fromOpaque(refcon).takeUnretainedValue()
-        return monitor.handleEvent(proxy: proxy, type: type, event: event)
-    }
-
-    private func handleHIDAnyControlDown(_ cid: UInt16) {
-        stateLock.lock()
-        guard isCapturingMouseButton else {
-            stateLock.unlock()
-            return
-        }
-        guard let captured = MouseTriggerButton.fromLogitechCID(cid) else {
-            stateLock.unlock()
-            return
-        }
-        isCapturingMouseButton = false
-        let handler = mouseButtonCaptureHandler
-        mouseButtonCaptureHandler = nil
-        lastHIDMouseUpTime = CFAbsoluteTimeGetCurrent()
-        stateLock.unlock()
-
-        DispatchQueue.main.async {
-            handler?(captured)
-        }
-    }
-
-    private func handleHIDMouseDown(_ button: MouseTriggerButton) {
-        stateLock.lock()
-        let currentConfig = config
-        let capturing = isCapturingShortcut || isCapturingMouseButton
-        guard !capturing && currentConfig.mouseEnabled && currentConfig.mouseButton == button else {
-            stateLock.unlock()
-            return
-        }
-        let alreadyDown = hidMouseDownActive || mouseDownActive
-        hidMouseDownActive = true
-        mouseDownActive = false // HID takes ownership so synthetic CGEvent UP won't prematurely stop hold
-        stateLock.unlock()
-
-        if !alreadyDown {
-            DispatchQueue.main.async { [weak self] in
-                self?.onPressDown?(.mouse)
-            }
-        }
-    }
-
-    private func handleHIDMouseUp(_ button: MouseTriggerButton) {
-        stateLock.lock()
-        let currentConfig = config
-        guard currentConfig.mouseButton == button else {
-            stateLock.unlock()
-            return
-        }
-        let wasDown = hidMouseDownActive
-        hidMouseDownActive = false
-        if wasDown {
-            lastHIDMouseUpTime = CFAbsoluteTimeGetCurrent()
-        }
-        stateLock.unlock()
-
-        if wasDown {
-            DispatchQueue.main.async { [weak self] in
-                self?.onPressUp?(.mouse)
-            }
-        }
-    }
-
-    private func handleEvent(
-        proxy: CGEventTapProxy,
-        type: CGEventType,
-        event: CGEvent
-    ) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-            }
-            return Unmanaged.passUnretained(event)
-        }
-
-        stateLock.lock()
-        let currentConfig = config
-        let busy = isRecordingOrBusy
-        let capturing = isCapturingShortcut
-        let capturingMouse = isCapturingMouseButton
-        stateLock.unlock()
-
-        if capturing {
-            return Unmanaged.passUnretained(event)
-        }
-
-        if capturingMouse {
-            if type == .otherMouseDown {
-                let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
-                if let captured = MouseTriggerButton.fromButtonNumber(buttonNumber) {
-                    stateLock.lock()
-                    isCapturingMouseButton = false
-                    let handler = mouseButtonCaptureHandler
-                    mouseButtonCaptureHandler = nil
-                    stateLock.unlock()
-                    DispatchQueue.main.async {
-                        handler?(captured)
-                    }
-                    return nil
-                }
-            }
-            return Unmanaged.passUnretained(event)
-        }
-
-        // Escape cancels active recording/processing (never swallowed on key up)
-        if type == .keyDown || type == .keyUp {
-            let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-            if keyCode == 53 {
-                if type == .keyDown && busy {
-                    stateLock.lock()
-                    swallowNextEscUp = true
-                    stateLock.unlock()
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onCancel?()
-                    }
-                    return nil
-                } else if type == .keyUp {
-                    stateLock.lock()
-                    let shouldSwallow = swallowNextEscUp
-                    swallowNextEscUp = false
-                    stateLock.unlock()
-                    if shouldSwallow {
-                        return nil
-                    }
-                }
-            }
-        }
-
-        // Mouse button trigger (swallowed before reaching downstream hooks / target app)
-        if currentConfig.mouseEnabled,
-           let targetButton = currentConfig.mouseButton.buttonNumber,
-           type == .otherMouseDragged {
-            let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
-            if buttonNumber == targetButton {
-                stateLock.lock()
-                let active = mouseDownActive || hidMouseDownActive
-                stateLock.unlock()
-                if active {
-                    return nil
-                }
-            }
-        }
-
-        if currentConfig.mouseEnabled,
-           let targetButton = currentConfig.mouseButton.buttonNumber,
-           (type == .otherMouseDown || type == .otherMouseUp) {
-            let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
-            let matched = buttonNumber == targetButton
-
-            if matched {
-                stateLock.lock()
-                let hidOwns = hidMouseDownActive || (CFAbsoluteTimeGetCurrent() - lastHIDMouseUpTime < Self.hidSyntheticCGEventSuppressSeconds)
-                stateLock.unlock()
-
-                if hidOwns {
-                    Self.logger.debug("OtherMouse type=\(type.rawValue, privacy: .public) btn=\(buttonNumber, privacy: .public) suppressedByHID=true")
-                    return nil
-                }
-
-                Self.logger.debug("OtherMouse type=\(type.rawValue, privacy: .public) btn=\(buttonNumber, privacy: .public) target=\(targetButton, privacy: .public) matched=true")
-                if type == .otherMouseDown {
-                    logitechHIDMonitor.recheckDiversionNow()
-                    stateLock.lock()
-                    let alreadyDown = mouseDownActive
-                    mouseDownActive = true
-                    stateLock.unlock()
-                    if !alreadyDown {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.onPressDown?(.mouse)
-                        }
-                    }
-                } else {
-                    stateLock.lock()
-                    let wasDown = mouseDownActive
-                    mouseDownActive = false
-                    stateLock.unlock()
-                    if wasDown {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.onPressUp?(.mouse)
-                        }
-                    }
-                }
-                return nil
-            } else {
-                Self.logger.debug("OtherMouse type=\(type.rawValue, privacy: .public) btn=\(buttonNumber, privacy: .public) target=\(targetButton, privacy: .public) matched=false")
-            }
-        }
-
-        // Keyboard trigger
-        if let binding = currentConfig.hotkey {
-            if binding.isSingleModifier {
-                if type == .flagsChanged {
-                    let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-                    let currentFlags = HotkeyModifiers.normalized(event.flags)
-                    guard let targetFlag = HotkeyModifiers.modifierFlag(forKeyCode: binding.keyCode) else {
-                        return Unmanaged.passUnretained(event)
-                    }
-
-                    let flagIsDown = (currentFlags & targetFlag) != 0
-                    let matchesKey = keyCode == binding.keyCode
-                        || (HotkeyModifiers.isFnKeyCode(binding.keyCode) && HotkeyModifiers.isFnKeyCode(keyCode))
-
-                    if matchesKey {
-                        let hasOtherMods = (currentFlags & ~targetFlag) != 0
-
-                        if flagIsDown && !hasOtherMods {
-                            stateLock.lock()
-                            let alreadyDown = keyboardDownActive
-                            keyboardDownActive = true
-                            stateLock.unlock()
-                            if !alreadyDown {
-                                DispatchQueue.main.async { [weak self] in
-                                    self?.onPressDown?(.keyboard)
-                                }
-                            }
-                        } else if !flagIsDown {
-                            stateLock.lock()
-                            let wasDown = keyboardDownActive
-                            keyboardDownActive = false
-                            stateLock.unlock()
-                            if wasDown {
-                                DispatchQueue.main.async { [weak self] in
-                                    self?.onPressUp?(.keyboard)
-                                }
-                            }
-                        } else if flagIsDown && hasOtherMods {
-                            // Another modifier was pressed while holding single modifier
-                            stateLock.lock()
-                            let wasDown = keyboardDownActive
-                            keyboardDownActive = false
-                            stateLock.unlock()
-                            if wasDown {
-                                DispatchQueue.main.async { [weak self] in
-                                    self?.onChordedKey?()
-                                }
-                            }
-                        }
-                    } else if !flagIsDown {
-                        // Safety release if modifier flag cleared with a different keyCode
-                        stateLock.lock()
-                        let wasDown = keyboardDownActive
-                        if wasDown {
-                            keyboardDownActive = false
-                        }
-                        stateLock.unlock()
-                        if wasDown {
-                            DispatchQueue.main.async { [weak self] in
-                                self?.onPressUp?(.keyboard)
-                            }
-                        }
-                    }
-                } else if type == .keyDown {
-                    // User pressed a regular key while holding single modifier (e.g. Fn + Delete)
-                    stateLock.lock()
-                    let wasDown = keyboardDownActive
-                    if wasDown {
-                        keyboardDownActive = false
-                    }
-                    stateLock.unlock()
-                    if wasDown {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.onChordedKey?()
-                        }
-                    }
-                }
-            } else if type == .keyDown || type == .keyUp {
-                let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-                let currentFlags = HotkeyModifiers.normalized(event.flags)
-
-                if keyCode == binding.keyCode {
-                    if type == .keyDown {
-                        if currentFlags == binding.modifiers && !isRepeat {
-                            stateLock.lock()
-                            let alreadyDown = keyboardDownActive
-                            keyboardDownActive = true
-                            stateLock.unlock()
-                            if !alreadyDown {
-                                DispatchQueue.main.async { [weak self] in
-                                    self?.onPressDown?(.keyboard)
-                                }
-                            }
-                            return nil
-                        } else if isRepeat {
-                            stateLock.lock()
-                            let down = keyboardDownActive
-                            stateLock.unlock()
-                            if down {
-                                return nil
-                            }
-                        }
-                    } else if type == .keyUp {
-                        stateLock.lock()
-                        let wasDown = keyboardDownActive
-                        keyboardDownActive = false
-                        stateLock.unlock()
-                        if wasDown {
-                            DispatchQueue.main.async { [weak self] in
-                                self?.onPressUp?(.keyboard)
-                            }
-                            return nil
-                        }
-                    }
-                }
-            }
-        }
-
-        return Unmanaged.passUnretained(event)
+    private func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return Unmanaged.passUnretained(event) }
+        if event.getIntegerValueField(.eventSourceUserData) == 0x44534159 { return Unmanaged.passUnretained(event) }
+        lock.lock(); let cfg = config; let isBusy = busy; let input: InputEvent?
+        switch type { case .leftMouseDown: input = .leftMouseDown; case .rightMouseDown: input = .rightMouseDown; case .flagsChanged: input = .flagsChanged(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), rawFlags: event.flags.rawValue); case .keyDown: input = .keyDown(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), rawFlags: event.flags.rawValue, isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0); case .keyUp: input = .keyUp(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), rawFlags: event.flags.rawValue); case .otherMouseDown: input = .mouseDown(button: event.getIntegerValueField(.mouseEventButtonNumber)); case .otherMouseUp: input = .mouseUp(button: event.getIntegerValueField(.mouseEventButtonNumber)); case .otherMouseDragged: input = .mouseDragged(button: event.getIntegerValueField(.mouseEventButtonNumber)); default: input = nil }
+        guard let input else { lock.unlock(); return Unmanaged.passUnretained(event) }
+        let decision = recognizer.handle(input, config: cfg, isBusy: isBusy); let handler = mouseHandler; lock.unlock()
+        if let signal = decision.signal { CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in guard let self else { return }; switch signal { case .pressDown(let source): self.onPressDown?(source); case .pressUp(let source): self.onPressUp?(source); case .cancel: self.onCancel?(); case .chorded: self.onChordedKey?(); case .capturedMouseButton(let button): handler?(button) } }; CFRunLoopWakeUp(CFRunLoopGetMain()) }
+        return decision.swallow ? nil : Unmanaged.passUnretained(event)
     }
 }

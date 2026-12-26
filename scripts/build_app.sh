@@ -32,7 +32,7 @@ fi
 
 echo "[1/4] Building $APP_NAME (release, $ARCH_LABEL)..."
 cd "$PROJECT_DIR"
-swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} 2> >(grep -v "search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found" >&2)
 
 BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"

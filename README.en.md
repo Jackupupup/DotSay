@@ -23,7 +23,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
 
 - **Ultra-minimal & quiet**: No Dock icon, no cluttered dashboard. It sits quietly in your menu bar until you speak.
 - **Featherweight & native**: Built natively for macOS — just a few megabytes in size with minimal memory footprint.
-- **Local Offline + Bring Your Own Key**: Download the optional lightweight local model (SenseVoice Small, free & offline, no API key required) on demand, or connect directly to your own trusted cloud APIs for higher accuracy with minimal local load.
+- **Cloud-only + Bring Your Own Key**: Connect directly to trusted cloud APIs with no local model runtime or idle microphone capture.
 - **Privacy-first**: Zero microphone usage when idle. No accounts, no tracking — your settings and history stay strictly on your Mac.
 
 ---
@@ -97,3 +97,11 @@ swift test
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Third-party attributions
+
+Architecture and algorithm references are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+### Mouse side-button setup
+
+With OpenLogi or another mouse driver, leave the target side button unbound or restore its default mapping so DotSay can intercept the native button event. DotSay swallows only the configured side or middle button. `HoldShortcut` is an optional fallback for firmware that cannot pass a held button through.

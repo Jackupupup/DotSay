@@ -1,7 +1,7 @@
 import Foundation
 
 public enum VendorRegionGroup: String, CaseIterable, Identifiable, Sendable {
-    case local = "本地离线"
+    case local = "本地离线（已移除）"
     case domestic = "国内主流"
     case custom = "自定义"
 
@@ -82,7 +82,6 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
     public let defaultThinkingMode: LLMThinkingMode
     public let hint: String
     public let recommendedModels: [PresetModelOption]
-    public let isAnthropicNative: Bool
     public let isRecommended: Bool
 
     public init(
@@ -96,7 +95,6 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
         defaultThinkingMode: LLMThinkingMode,
         hint: String,
         recommendedModels: [PresetModelOption],
-        isAnthropicNative: Bool = false,
         isRecommended: Bool = false
     ) {
         self.preset = preset
@@ -109,30 +107,12 @@ public struct LLMVendorMeta: Identifiable, Equatable, Sendable {
         self.defaultThinkingMode = defaultThinkingMode
         self.hint = hint
         self.recommendedModels = recommendedModels
-        self.isAnthropicNative = isAnthropicNative
         self.isRecommended = isRecommended
     }
 }
 
 public enum ProviderCatalog {
     public static let asrVendors: [ASRVendorMeta] = [
-        // 本地离线
-        ASRVendorMeta(
-            vendor: .local,
-            group: .local,
-            title: "本地离线（SenseVoice）",
-            shortBadge: "本地模型",
-            subtitle: "免费离线 · 无需 API Key",
-            sfSymbol: "desktopcomputer",
-            defaultKind: .localSenseVoice,
-            defaultBaseURL: "",
-            hint: "在 Mac 本机离线识别语音，无需 API Key；空闲 5 分钟自动释放内存。若同时启用了云端备用听写或云端 AI 润色，失败降级或润色时仍会将数据发往对应云端接口。",
-            recommendedModels: [
-                PresetModelOption(modelID: LocalASRModelID.senseVoiceSmall, displayName: "SenseVoice Small (int8)", badge: "推荐")
-            ],
-            isRecommended: false
-        ),
-        // 国内主流
         ASRVendorMeta(
             vendor: .volcengine,
             group: .domestic,
@@ -160,8 +140,11 @@ public enum ProviderCatalog {
             defaultBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
             hint: "",
             recommendedModels: [
-                PresetModelOption(modelID: "qwen-audio-3.1-asr-flash", displayName: "Qwen-Audio-3.1-ASR-Flash", badge: "推荐"),
-                PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash")
+                PresetModelOption(modelID: "qwen3-asr-flash-realtime", displayName: "Qwen3-ASR-Flash-Realtime", badge: "流式 · 推荐"),
+                PresetModelOption(modelID: "qwen-audio-3.1-asr-flash-streaming", displayName: "Qwen-Audio-3.1-ASR-Flash-Streaming", badge: "流式"),
+                PresetModelOption(modelID: "fun-asr-realtime", displayName: "Fun-ASR-Realtime", badge: "流式"),
+                PresetModelOption(modelID: "qwen-audio-3.1-asr-flash", displayName: "Qwen-Audio-3.1-ASR-Flash", badge: "批量"),
+                PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash", badge: "批量")
             ],
             isRecommended: true
         ),
@@ -283,9 +266,6 @@ public enum ProviderCatalog {
     }
 
     public static func defaultASRProfile(for vendor: ASRVendor) -> ASRProfile {
-        if vendor == .local {
-            return .localSenseVoiceDefault()
-        }
         let meta = meta(for: vendor)
         let firstModel = meta.recommendedModels.first
         return ASRProfile(

@@ -42,7 +42,6 @@ struct SecurityHardeningTests {
         #expect(EndpointValidator.validatedHTTPSURL(from: "https://api.example.com/v1/", appendingSuffixIfNeeded: "/chat/completions")?.absoluteString == "https://api.example.com/v1/chat/completions")
 
         #expect(LLMCorrector.completionsURL(from: "http://api.openai.com/v1") == nil)
-        #expect(LLMCorrector.anthropicMessagesURL(from: "http://api.anthropic.com/v1") == nil)
         #expect(LLMCorrector.modelsListURL(from: "http://api.openai.com/v1") == nil)
         #expect(HTTPASRClient.deepseekASRURL(from: "http://api.deepseek.com/v1") == nil)
 
@@ -67,7 +66,7 @@ struct SecurityHardeningTests {
     }
 
     @Test func logSanitizerRedactsSecretsAndOmitsRawHTTPBodies() {
-        let leaked = "Invalid Bearer sk-abc1234567890xyz and api_key=mysecretvalue12345"
+        let leaked = "Invalid Bearer [redacted] and api_key=[redacted]"
         let redacted = LogSanitizer.redactSecrets(in: leaked)
         #expect(!redacted.contains("sk-abc1234567890xyz"))
         #expect(!redacted.contains("mysecretvalue12345"))

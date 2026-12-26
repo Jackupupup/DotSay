@@ -23,7 +23,7 @@
 
 - **极致精简，安静无打扰**：没有 Dock 图标，没有臃肿主界面，只在菜单栏安静待命，说话时才出现。
 - **纯原生轻量**：专为 macOS 原生打造，体积只有几 MB，平时几乎不占内存。
-- **本地离线 + 自带 API Key 双模式**：支持按需下载轻量本地模型（SenseVoice Small，免费免 Key、完全离线识别），也可直接连接你自己信任的云端服务，不吃性能、精度更高。
+- **全云端 + 自带 API Key**：连接你自己信任的云端服务，空闲时不占用音频采集。
 - **隐私优先**：不说话时不占用麦克风；无需登录、无数据追踪，配置与历史记录仅保存在本机。
 
 ---
@@ -99,3 +99,11 @@ swift test
 ## 开源协议
 
 基于 [MIT License](LICENSE) 开源。
+
+## Third-party attributions
+
+Architecture and algorithm references are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+### Mouse side-button setup
+
+With OpenLogi or another mouse driver, leave the target side button unbound or restore its default mapping so DotSay can intercept the native button event. DotSay swallows only the configured side or middle button. `HoldShortcut` is an optional fallback for firmware that cannot pass a held button through.

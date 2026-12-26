@@ -102,7 +102,8 @@ struct ConfigStoreTests {
         #expect(store.config.asrProfiles.count == 1)
         #expect(store.config.asrProfiles[0].doubaoApiKey == "dummy-doubao-v1-key")
         #expect(store.config.llmPipeline.enabled == true)
-        #expect(store.config.llmPipeline.systemPrompt == "test prompt")
+        #expect(store.config.llmPipeline.customPrompt == "test prompt")
+        #expect(store.config.llmPipeline.polishPreset == .custom)
         #expect(store.config.llmPipeline.profiles.count == 1)
         #expect(store.config.llmPipeline.profiles[0].preset == .volcArk)
         #expect(store.config.llmPipeline.profiles[0].model == "deepseek-v4-1-flash-261214")
@@ -348,13 +349,6 @@ struct ConfigStoreTests {
 
     @Test func migratesLegacyBuiltInDefaultPromptsWhilePreservingEmptyAndCustomPrompt() throws {
         #expect(!LLMConfig.defaultSystemPrompt.isEmpty)
-        #expect(LLMCorrector.builtInSpeechKernel.contains("语音错听"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("保留原有标点"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("问号、感叹号必须保留"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("不得删除或改成句号"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("多句文本保留句末标点"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("单句陈述句"))
-        #expect(LLMCorrector.builtInSpeechKernel.contains("忠于原意"))
         #expect(!LLMConfig.defaultSystemPrompt.contains("语音错听"))
         #expect(LLMConfig.defaultSystemPrompt == "去除无义语气词（嗯、呃、啊等）与明显口吃重复。")
         #expect(!LLMConfig.defaultSystemPrompt.contains("标点"))
@@ -380,7 +374,8 @@ struct ConfigStoreTests {
             try data.write(to: url)
 
             let reloaded = ConfigStore(fileURL: url)
-            #expect(reloaded.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
+            #expect(reloaded.config.llmPipeline.polishPreset == .clean)
+            #expect(reloaded.config.llmPipeline.systemPrompt.isEmpty)
         }
 
         // Empty prompt must stay empty across save/reload (verbatim pass-through)
@@ -419,7 +414,7 @@ struct ConfigStoreTests {
               {"id":"00000000-0000-0000-0000-000000000003","name":"Gemini","enabled":true,"preset":"gemini","baseURL":"https://generativelanguage.googleapis.com/v1beta/openai","apiKey":"k","model":"gemini-3.8-flash","thinkingMode":"reasoningEffortNone","timeoutSeconds":6},
               {"id":"00000000-0000-0000-0000-000000000004","name":"OpenAI","enabled":true,"preset":"openai","baseURL":"https://api.openai.com/v1","apiKey":"k","model":"gpt-5.4-mini","thinkingMode":"none","timeoutSeconds":6},
               {"id":"00000000-0000-0000-0000-000000000005","name":"Kimi","enabled":true,"preset":"kimi","baseURL":"https://api.moonshot.cn/v1","apiKey":"k","model":"kimi-k3.1-pro","thinkingMode":"none","timeoutSeconds":6},
-              {"id":"00000000-0000-0000-0000-000000000006","name":"Claude","enabled":true,"preset":"claude","baseURL":"https://api.anthropic.com/v1","apiKey":"k","model":"claude-haiku-5-5","thinkingMode":"none","timeoutSeconds":6},
+              {"id":"00000000-0000-0000-0000-000000000006","name":"Custom","enabled":true,"preset":"custom-model","baseURL":"https://relay.example.com/v1","apiKey":"k","model":"custom-model-haiku-5-5","thinkingMode":"none","timeoutSeconds":6},
               {"id":"00000000-0000-0000-0000-000000000007","name":"BailianManual","enabled":true,"preset":"bailian","baseURL":"https://dashscope.aliyuncs.com/compatible-mode/v1","apiKey":"k","model":"qwen3.8-flash","thinkingMode":"none","timeoutSeconds":6},
               {"id":"00000000-0000-0000-0000-000000000008","name":"DSManual","enabled":true,"preset":"deepseek","baseURL":"https://api.deepseek.com/v1","apiKey":"k","model":"deepseek-flash","thinkingMode":"reasoningEffortNone","timeoutSeconds":6}
             ]
@@ -439,7 +434,7 @@ struct ConfigStoreTests {
         #expect(byName["Gemini"] == .reasoningEffortNone)
         #expect(byName["OpenAI"] == .auto)
         #expect(byName["Kimi"] == .auto)
-        #expect(byName["Claude"] == .auto)
+        #expect(byName["Custom"] == .auto)
         #expect(byName["BailianManual"] == LLMThinkingMode.none)
         #expect(byName["DSManual"] == .reasoningEffortNone)
 

@@ -70,3 +70,27 @@
 
 - 按用户要求已将日志版替换至 `/Applications/DotSay.app` 并重新启动；已验证安装后签名、运行路径与构建产物 SHA-256 一致，原应用备份在系统临时目录。配置与历史记录未改动。
 - 本次日志功能将提交并推送至远端 `main`，未发布 GitHub Release。
+
+## 2026-12-26 · v4 重构施工落地
+
+- 完成 Phase A 删除与 Phase B 输入层重构，加入 `InputTriggerRecognizer.swift`、独立线程事件 Tap 和自身注入事件标记。
+- 完成 Phase C/D 核心类型落地，包括 `ModelCapabilities`、百炼双 WS 会话、v3 迁移备份、`PolishPreset`、纯文本热词表、`LLMOutputGuard` 与 URL/路径/邮箱/代码块保护的微排版。
+- `swift test` 162 项通过，native 打包、签名校验和本机重启已完成，等待真机听写验收。
+
+## 2026-12-26 · v4 重构施工落地
+
+- 完成 Phase A 删除与 Phase B 输入层重构，加入 `InputTriggerRecognizer.swift`、独立线程事件 Tap 和自身注入事件标记。
+- 完成 Phase C/D 核心类型落地，包括 `ModelCapabilities`、百炼双 WS 会话、v3 迁移备份、`PolishPreset`、纯文本热词表、`LLMOutputGuard` 与 URL/路径/邮箱/代码块保护的微排版。
+- `swift test` 162 项通过，native 打包、签名校验和本机重启已完成，等待真机听写验收。
+
+## 2026-12-26 · v4 缺陷返工与真机安装完成
+
+- 返工接通三档 Prompt、LLM 五重守卫、微排版、百炼双 WebSocket 协议、热词迁移、同厂商凭据复用和输入层鲁棒性。
+- 删除 Anthropic `/v1/messages` 分支与旧内核，设置页加入四档整理选择器、纯文本热词表和鼠标驱动说明。
+- `swift test` 162 项、20 个 Suite 全部通过。native 签名版已覆盖安装并重启，当前 RSS 约 69 MB。
+
+## 2026-12-26 · 最后 5 项缺陷返工完成
+
+- 修复 clean/structured 守卫误杀、完整三档 Prompt、旧词典幂等补迁、百炼终稿等待与分片累加、普通键 repeat 误判 chorded。
+- 新增去口水词/自我纠正、WS 时序、输入 repeat、备份词典补迁单测。`swift test` 162 项、20 个 Suite 全部通过。
+- native 签名版已重新安装并重启，配置 `polishPreset=clean`、`llmPipeline.hotwords` 已迁入 1 条旧词条，配置权限 `0600`。

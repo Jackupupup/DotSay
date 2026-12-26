@@ -558,6 +558,8 @@ public enum SmartPaster {
         }
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
+        keyDown.setIntegerValueField(.eventSourceUserData, value: InjectedEventMarker.dotsay)
+        keyUp.setIntegerValueField(.eventSourceUserData, value: InjectedEventMarker.dotsay)
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
         return true

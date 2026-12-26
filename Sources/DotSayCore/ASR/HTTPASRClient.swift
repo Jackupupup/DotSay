@@ -20,13 +20,6 @@ public final class HTTPASRClient {
     }
 
     public static func testConnection(profile: ASRProfile) async throws -> Int {
-        if profile.kind == .localSenseVoice {
-            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
-            return try await LocalSenseVoiceEngine.shared.warmUpAndTest(
-                modelID: modelID,
-                language: profile.localLanguage
-            )
-        }
         guard profile.hasValidCredentials else {
             throw ASRError.missingCredentials
         }
@@ -43,14 +36,6 @@ public final class HTTPASRClient {
             baseTimeout: profile.timeoutSeconds,
             pcmByteCount: pcmData.count
         )
-        if profile.kind == .localSenseVoice {
-            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
-            return try await LocalSenseVoiceEngine.shared.transcribe(
-                pcmData: pcmData,
-                modelID: modelID,
-                language: profile.localLanguage
-            )
-        }
         guard profile.hasValidCredentials else {
             throw ASRError.missingCredentials
         }
@@ -62,12 +47,9 @@ public final class HTTPASRClient {
 
         switch profile.kind {
         case .localSenseVoice:
-            let modelID = profile.model.isEmpty ? LocalASRModelID.senseVoiceSmall : profile.model
-            return try await LocalSenseVoiceEngine.shared.transcribe(
-                pcmData: pcmData,
-                modelID: modelID,
-                language: profile.localLanguage
-            )
+            throw ASRError.localInferenceFailed("local inference removed")
+        case .bailianRealtimeWS, .bailianInferenceWS:
+            return try await BailianStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile)
         case .bailianMultimodal:
             return try await transcribeBailianMultimodal(wavData: wavData, profile: effectiveProfile)
         case .deepseekASR:

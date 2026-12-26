@@ -461,7 +461,7 @@ public struct OnboardingView: View {
                 Spacer()
 
                 switch state {
-                case .ready:
+                case .ready(_):
                     if enabledInConfig {
                         Text("已启用")
                             .font(.caption.weight(.medium))
@@ -541,7 +541,7 @@ public struct OnboardingView: View {
 
     private func localCardSubtitle(state: LocalASRInstallState, enabledInConfig: Bool) -> String {
         switch state {
-        case .ready:
+        case .ready(_):
             return enabledInConfig
                 ? "本地离线模型已就绪（SenseVoice Small）；若同时启用云端备用或 AI 润色，仍会使用对应云端接口"
                 : "本地模型已下载，点击「立即启用」即可离线听写"

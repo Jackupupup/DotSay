@@ -30,6 +30,7 @@ private final class SettingsViewModel: ObservableObject {
     @Published var expandedHistoryIDs: Set<UUID> = []
     @Published var copiedHistoryID: UUID?
     @Published var copiedVersionInfo: Bool = false
+    @Published var isHotwordsExpanded = false
 
     private var copiedResetTask: Task<Void, Never>?
     private var copiedVersionResetTask: Task<Void, Never>?
@@ -186,7 +187,8 @@ public struct SettingsView: View {
                     }
                     vm.editingASR = nil
                 },
-                onCancel: { vm.editingASR = nil }
+                onCancel: { vm.editingASR = nil },
+                existingProfiles: store.config.asrProfiles
             )
         }
         .sheet(item: $vm.editingLLM) { req in
@@ -348,19 +350,20 @@ public struct SettingsView: View {
                 .controlSize(.small)
             }
 
-            if store.config.asrProfiles.isEmpty {
+            let visibleASRProfiles = store.config.asrProfiles.filter { $0.vendor != .local && $0.kind != .localSenseVoice }
+            if visibleASRProfiles.isEmpty {
                 emptyCard(text: "尚未添加听写模型，请点击右上角「添加听写模型」。")
             } else {
-                let isReorderable = store.config.asrProfiles.count > 1
+                let isReorderable = visibleASRProfiles.count > 1
                 VStack(spacing: 8) {
-                    ForEach(store.config.asrProfiles) { profile in
+                    ForEach(visibleASRProfiles) { profile in
                         let card = modelRowCard(
                             vendorBadge: profile.vendor.shortBadge,
                             name: profile.name,
                             subtitle: profile.summarySubtitle,
                             enabled: profile.enabled,
                             ready: profile.hasValidCredentials,
-                            unreadyLabel: profile.kind == .localSenseVoice ? "未下载" : "未填凭据",
+                            unreadyLabel: "未填凭据",
                             isReorderable: isReorderable,
                             isDragging: vm.draggingASRID == profile.id,
                             onToggle: { isOn in
@@ -531,37 +534,74 @@ public struct SettingsView: View {
                 }
                 .opacity(isAIActive ? 1.0 : 0.52)
 
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("停顿预润色")
-                            .font(.subheadline.weight(.semibold))
-                        Text("使用流式听写时，在说话停顿或松手瞬间提前润色，减少松手后的等待时间（长句多次停顿可能略增少量 API 调用）。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Toggle("", isOn: binding(\.llmPipeline.speculativePrePolish))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(!isAIActive)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                )
-                .opacity(isAIActive ? 1.0 : 0.52)
+                polishSection
+                    .opacity(isAIActive ? 1.0 : 0.65)
 
-                promptSection
-                    .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.65)
+                if store.config.llmPipeline.polishPreset == .custom {
+                    promptSection
+                        .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.65)
+                }
             }
+        }
+    }
+
+    private var hotwordTextBinding: Binding<String> {
+        Binding(
+            get: { store.config.llmPipeline.hotwords.text },
+            set: { value in
+                store.update { cfg in
+                    let table = HotwordTable(text: value)
+                    cfg.hotwords = table
+                    cfg.llmPipeline.hotwords = table
+                    cfg.llmPipeline.hotwordsMigrationCompleted = true
+                }
+            }
+        )
+    }
+
+    private var polishSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("", selection: Binding(
+                get: { store.config.llmPipeline.polishPreset },
+                set: { value in
+                    store.update { cfg in
+                        cfg.polishPreset = value
+                        cfg.llmPipeline.polishPreset = value
+                    }
+                }
+            )) {
+                ForEach(PolishPreset.allCases) { preset in
+                    Text(preset.displayName).tag(preset)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Text(explanation(for: store.config.llmPipeline.polishPreset))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            DisclosureGroup("专有词纠正（\(store.config.llmPipeline.hotwords.entries.count) 条）", isExpanded: $vm.isHotwordsExpanded) {
+                Text("每行填写正词 | 别名1 | 别名2。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: hotwordTextBinding)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .frame(height: 72)
+                    .padding(2)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.22), lineWidth: 1))
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+
+    private func explanation(for preset: PolishPreset) -> String {
+        switch preset {
+        case .light: return "只修正错字、标点和明显口吃，尽量保留原话。"
+        case .clean: return "去掉口水词和自我改口，让日常听写更顺畅。"
+        case .structured: return "适合长段口述，会按主题分段并整理明确要点。"
+        case .custom: return "按你下面填写的自定义提示词处理。"
         }
     }
 
@@ -951,6 +991,11 @@ public struct SettingsView: View {
                     )
                 }
                 .disabled(!store.config.trigger.mouseEnabled)
+
+                Text("MX Anywhere 3 / 3S 等鼠标若由固件缓存后退键长按，请在驱动中留空或恢复默认。需要 0ms 长按时可改绑前进侧键/中键，或使用 HoldShortcut 映射。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("录音与提示音") {

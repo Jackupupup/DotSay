@@ -62,7 +62,7 @@ struct AppUpdaterTests {
         Executable=/Applications/DotSay.app/Contents/MacOS/DotSay
         Identifier=com.dotsay.app
         Signature size=4795
-        Authority=Apple Development: example@example.com (ABCDEF1234)
+        Authority=Apple Development: developer.invalid (ABCDEF1234)
         Authority=Apple Worldwide Developer Relations Certification Authority
         Authority=Apple Root CA
         TeamIdentifier=5R3SX8549V

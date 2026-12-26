@@ -190,12 +190,15 @@ private final class ASREditorModel: ObservableObject {
     @Published var fetchStatus = ""
     @Published var testing = false
     @Published var testResult = ""
+    @Published var credentialReuseMessage = ""
 
     private let originalID: UUID
+    private let existingProfiles: [ASRProfile]
     private var vendorDrafts: [ASRVendor: ASRProfile] = [:]
 
-    init(profile: ASRProfile, isNew: Bool) {
+    init(profile: ASRProfile, isNew: Bool, existingProfiles: [ASRProfile]) {
         self.originalID = profile.id
+        self.existingProfiles = existingProfiles
         if isNew {
             self.draft = ProviderCatalog.defaultASRProfile(for: profile.vendor)
             self.selectedVendor = profile.vendor
@@ -254,6 +257,15 @@ private final class ASREditorModel: ObservableObject {
                 nextDraft.id = originalID
                 nextDraft.enabled = currentEnabled
             }
+            let reusable = existingProfiles.first { existing in
+                existing.id != originalID
+                    && ModelCapabilities.credentialScope(asrVendor: existing.vendor) == ModelCapabilities.credentialScope(asrVendor: vendor)
+                    && existing.hasValidCredentials
+            }
+            if let reusable {
+                nextDraft = CredentialReuseHelper.prefillASR(nextDraft, from: reusable)
+                credentialReuseMessage = "已复用同厂商凭据与接口地址"
+            }
             draft = nextDraft
             vendorDrafts[vendor] = nextDraft
         }
@@ -293,7 +305,7 @@ private final class ASREditorModel: ObservableObject {
         fetchStatus = ""
         Task {
             do {
-                let ids = try await LLMCorrector.fetchAvailableModels(baseURL: baseURL, apiKey: apiKey, isAnthropic: false)
+                let ids = try await LLMCorrector.fetchAvailableModels(baseURL: baseURL, apiKey: apiKey)
                 await MainActor.run {
                     self.fetchedModels = ids
                     self.isFetching = false
@@ -320,9 +332,10 @@ public struct ASRProfileEditorSheet: View {
         profile: ASRProfile,
         isNew: Bool,
         onSave: @escaping (ASRProfile) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        existingProfiles: [ASRProfile] = []
     ) {
-        self._editor = StateObject(wrappedValue: ASREditorModel(profile: profile, isNew: isNew))
+        self._editor = StateObject(wrappedValue: ASREditorModel(profile: profile, isNew: isNew, existingProfiles: existingProfiles))
         self.isNew = isNew
         self.onSave = onSave
         self.onCancel = onCancel
@@ -341,6 +354,13 @@ public struct ASRProfileEditorSheet: View {
             .padding(.vertical, 12)
 
             Divider()
+            if !editor.credentialReuseMessage.isEmpty {
+                Text(editor.credentialReuseMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+            }
 
             HStack(spacing: 0) {
                 ScrollView {
@@ -862,6 +882,7 @@ private final class LLMEditorModel: ObservableObject {
     @Published var fetchStatus = ""
     @Published var testing = false
     @Published var testResult = ""
+    @Published var credentialReuseMessage = ""
 
     private let originalID: UUID
     private var presetDrafts: [LLMPreset: LLMProfile] = [:]
@@ -931,15 +952,13 @@ private final class LLMEditorModel: ObservableObject {
     func fetchModels() {
         let baseURL = draft.baseURL
         let apiKey = draft.apiKey
-        let isAnthropic = LLMCorrector.isAnthropicRequest(preset: selectedPreset, baseURL: baseURL)
         isFetching = true
         fetchStatus = ""
         Task {
             do {
                 let ids = try await LLMCorrector.fetchAvailableModels(
                     baseURL: baseURL,
-                    apiKey: apiKey,
-                    isAnthropic: isAnthropic
+                    apiKey: apiKey
                 )
                 await MainActor.run {
                     self.fetchedModels = ids
@@ -1225,8 +1244,6 @@ public struct LLMProfileEditorSheet: View {
                 let statusText: String
                 if result.detectedThinking {
                     let isLowStrategy = result.appliedStrategy == .reasoningEffortLow
-                        || result.appliedStrategy == .anthropicEffortLow
-                        || result.appliedStrategy == .anthropicBetweenToolsLow
                     if isLowStrategy {
                         if ms >= 3000 {
                             statusText = "成功（\(ms)ms · 低思考，该模型不可完全关思考）：\(result.text)"

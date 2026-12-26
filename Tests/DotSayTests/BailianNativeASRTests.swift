@@ -125,9 +125,9 @@ struct BailianNativeASRTests {
     /// Before adding a model here, check in the vendor docs which endpoint it needs and how it handles ITN.
     @Test func everyCatalogASRModelHasBeenReviewed() {
         let reviewed: Set<String> = [
-            LocalASRModelID.senseVoiceSmall, // use_itn on
             "volc.seedasr.sauc.duration", "volc.bigasr.sauc.duration", // enable_itn on
             "qwen-audio-3.1-asr-flash", // native endpoint, written form by default
+            "qwen-audio-3.1-asr-flash-streaming", "qwen3-asr-flash-realtime", "fun-asr-realtime",
             "qwen3-asr-flash", // compatible endpoint, ITN left off
             "deepseek-asr" // no ITN parameter
         ]
