@@ -142,35 +142,22 @@ private struct UpdateWindowView: View {
         }
     }
 
-    private func appHeader(title: String, subtitle: String, badgeIcon: String? = nil, badgeColor: Color = .green) -> some View {
-        HStack(spacing: 14) {
-            ZStack(alignment: .bottomTrailing) {
-                if let icon = AppMetadata.appIconImage {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 52, height: 52)
-                } else {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.accentColor.opacity(0.15))
-                        .frame(width: 52, height: 52)
-                }
-                if let badgeIcon {
-                    Image(systemName: badgeIcon)
-                        .font(.system(size: 16))
-                        .foregroundStyle(badgeColor)
-                        .background(
-                            Circle()
-                                .fill(Color(nsColor: .windowBackgroundColor))
-                                .padding(1)
-                        )
-                        .offset(x: 3, y: 3)
-                }
+    private func appHeader(title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            if let icon = AppMetadata.appIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 48, height: 48)
+            } else {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.accentColor.opacity(0.15))
+                    .frame(width: 48, height: 48)
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.headline)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -216,7 +203,7 @@ private struct UpdateWindowView: View {
                 subtitle: metaParts.joined(separator: " · ")
             )
 
-            releaseNotesCard(release.releaseNotes)
+            releaseNotesSection(release.releaseNotes)
         }
     }
 
@@ -232,7 +219,7 @@ private struct UpdateWindowView: View {
                 subtitle: "下载完成后将自动校验文件完整性与代码签名。"
             )
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 if let progress {
                     ProgressView(value: progress, total: 1.0)
                         .progressViewStyle(.linear)
@@ -243,30 +230,20 @@ private struct UpdateWindowView: View {
 
                 HStack {
                     Text(formatBytesProgress(bytesReceived: bytesReceived, totalBytes: totalBytes))
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let progress {
                         Text("\(Int((progress * 100).rounded()))%")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-            )
 
-            Text("下载期间可以关闭此窗口，更新任务会在后台继续，随时可从菜单栏重新打开查看进度。")
+            Text("下载期间可关闭此窗口，更新会在后台继续。")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
 
             Spacer()
         }
@@ -279,23 +256,14 @@ private struct UpdateWindowView: View {
                 subtitle: "DotSay v\(release.version) 下载已完成，正在执行安全检查。"
             )
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
                 Text(stageDescription)
-                    .font(.system(size: 13))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
             }
-            .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-            )
 
             Spacer()
         }
@@ -305,14 +273,12 @@ private struct UpdateWindowView: View {
         VStack(alignment: .leading, spacing: 12) {
             appHeader(
                 title: "DotSay v\(prepared.release.version) 已准备就绪",
-                subtitle: "安装包已通过完整性与签名检查，点击下方按钮立即替换并重启。",
-                badgeIcon: "checkmark.circle.fill",
-                badgeColor: .green
+                subtitle: "安装包已通过完整性与签名检查，点击下方按钮立即替换并重启。"
             )
 
-            releaseNotesCard(prepared.release.releaseNotes)
+            releaseNotesSection(prepared.release.releaseNotes)
 
-            noticeCard(for: prepared)
+            noticeRow(for: prepared)
         }
     }
 
@@ -348,15 +314,15 @@ private struct UpdateWindowView: View {
         }
     }
 
-    private func releaseNotesCard(_ notes: String) -> some View {
+    private func releaseNotesSection(_ notes: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("更新内容")
-                .font(.system(size: 12, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
 
             ScrollView {
                 Text(notes.isEmpty ? "包含性能改进与问题修复。" : notes)
-                    .font(.system(size: 12))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -364,18 +330,18 @@ private struct UpdateWindowView: View {
             .padding(10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.secondary.opacity(0.07))
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(nsColor: .textBackgroundColor))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
             )
         }
     }
 
     @ViewBuilder
-    private func noticeCard(for prepared: PreparedUpdate) -> some View {
+    private func noticeRow(for prepared: PreparedUpdate) -> some View {
         let notice: (icon: String, color: Color, text: String) = {
             switch prepared.signatureCompatibility {
             case .preserved:
@@ -388,51 +354,40 @@ private struct UpdateWindowView: View {
                 return (
                     "checkmark.shield.fill",
                     .accentColor,
-                    "此版本已升级为正式开发者签名，更新重启后只需确认一次权限，后续版本即可自动保留。"
+                    "此版本已升级为正式开发者签名，更新重启后只需确认一次权限。"
                 )
             case .requiresPermissionRegrant(let reason):
                 return (
                     "exclamationmark.circle.fill",
                     .orange,
-                    "\(reason) 重启后若权限失效，DotSay 会自动弹出引导窗口协助恢复。"
+                    "\(reason) 重启后若权限失效，将自动引导恢复。"
                 )
             }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: notice.icon)
-                    .font(.system(size: 12.5))
+                    .font(.caption)
                     .foregroundStyle(notice.color)
                     .padding(.top, 1)
                 Text(notice.text)
-                    .font(.system(size: 11.5))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if prepared.requiresLocationSwitchToApplications {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "folder.badge.gearshape")
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 1)
                     Text("将自动安装到「\(prepared.targetAppURL.path)」。")
-                        .font(.system(size: 11.5))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(notice.color.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(notice.color.opacity(0.22), lineWidth: 1)
-        )
     }
 
     @ViewBuilder

@@ -37,18 +37,18 @@ public struct ShortcutRecorderView: View {
                 }
             } label: {
                 Text(displayText)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(model.isRecording ? Color.accentColor : Color.primary)
-                    .frame(minWidth: 148)
+                    .frame(minWidth: 140)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
-                            .fill(model.isRecording ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.12))
+                            .fill(model.isRecording ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(model.isRecording ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: 1)
+                            .strokeBorder(model.isRecording ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: 1)
                     )
             }
             .buttonStyle(.plain)

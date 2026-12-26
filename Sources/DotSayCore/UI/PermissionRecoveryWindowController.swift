@@ -143,13 +143,8 @@ private struct PermissionRecoveryView: View {
             headerBar
             Divider()
 
-            VStack(alignment: .leading, spacing: 12) {
-                Text("由于开源版本暂未经过 Apple 正式签名，更新后系统需要重新确认以下权限：")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                VStack(spacing: 8) {
+            Form {
+                Section {
                     permissionRow(
                         title: "麦克风",
                         subtitle: "用于录音转文字（待机时不采集）",
@@ -184,54 +179,28 @@ private struct PermissionRecoveryView: View {
                         _ = PermissionManager.requestAccessibilityPrompt()
                         PermissionManager.openAccessibilitySettings()
                     }
-                }
-
-                if vm.allGranted {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
+                } header: {
+                    Text("更新后需要重新确认以下权限")
+                } footer: {
+                    if vm.allGranted {
+                        Label("全部权限已恢复，快捷键与语音输入已就绪。", systemImage: "checkmark.circle.fill")
+                            .font(.caption)
                             .foregroundStyle(.green)
-                        Text("全部权限已恢复，快捷键与语音输入已就绪")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.green)
-                        Spacer()
+                    } else {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1)
+                            Text("若系统设置中开关仍为开启但此处未就绪，请先选中 DotSay 点「-」移除，再点「+」重新添加。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.green.opacity(0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.green.opacity(0.25), lineWidth: 1)
-                    )
-                } else {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "lightbulb.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.orange)
-                            .padding(.top, 1)
-                        Text("提示：如果系统设置里 DotSay 的开关仍显示为开启，但此处仍提示未就绪，请先选中 DotSay 点左下角「-」删除旧条目，再点「+」重新添加（或先关再开开关）。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.orange.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.orange.opacity(0.22), lineWidth: 1)
-                    )
                 }
-
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .formStyle(.grouped)
 
             Divider()
 
@@ -257,7 +226,7 @@ private struct PermissionRecoveryView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(width: 480, height: 400)
+        .frame(width: 480, height: 380)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             onPinChanged(vm.isPinned)
@@ -280,21 +249,15 @@ private struct PermissionRecoveryView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("DotSay 已更新至 v\(updatedVersion)")
                     .font(.headline)
                 Text("配置与历史已保留")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.green.opacity(0.14))
-                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
@@ -303,20 +266,14 @@ private struct PermissionRecoveryView: View {
                 vm.isPinned.toggle()
             } label: {
                 Image(systemName: vm.isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.callout)
                     .foregroundStyle(vm.isPinned ? Color.accentColor : Color.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(vm.isPinned ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.10))
-                    )
             }
-            .buttonStyle(.plain)
-            .recoveryFocusEffectDisabled()
+            .buttonStyle(.borderless)
             .help("窗口置顶，切到系统设置时不消失")
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 
     private func permissionRow(
@@ -326,50 +283,18 @@ private struct PermissionRecoveryView: View {
         actionTitle: String,
         action: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 17))
-                .foregroundStyle(granted ? Color.green : Color.orange)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13.5, weight: .medium))
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
+        LabeledContent {
             if granted {
-                Text("已就绪")
-                    .font(.caption.weight(.medium))
+                Label("已就绪", systemImage: "checkmark.circle.fill")
+                    .font(.callout)
                     .foregroundStyle(.green)
             } else {
                 Button(actionTitle, action: action)
                     .controlSize(.small)
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(granted ? Color.green.opacity(0.28) : Color.secondary.opacity(0.18), lineWidth: 1)
-        )
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func recoveryFocusEffectDisabled() -> some View {
-        if #available(macOS 14.0, *) {
-            self.focusEffectDisabled()
-        } else {
-            self
+        } label: {
+            Text(title)
+            Text(subtitle)
         }
     }
 }

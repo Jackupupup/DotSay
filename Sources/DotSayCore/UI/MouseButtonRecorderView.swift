@@ -34,11 +34,11 @@ public struct MouseButtonRecorderView: View {
         HStack(spacing: 8) {
             if model.isRecording {
                 Text("请按下目标鼠标键…")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(Color.accentColor)
-                    .frame(minWidth: 148)
+                    .frame(minWidth: 140)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
                             .fill(Color.accentColor.opacity(0.12))

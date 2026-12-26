@@ -4,20 +4,24 @@ import Combine
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case models
-    case history
     case triggers
     case general
-    case about
+    case history
     case diagnostics
+    case about
 
     public var id: String { rawValue }
+
+    public var toolbarIdentifier: NSToolbarItem.Identifier {
+        NSToolbarItem.Identifier("dotsay.settings.\(rawValue)")
+    }
 
     public var title: String {
         switch self {
         case .models: return "模型"
-        case .history: return "历史"
         case .triggers: return "触发"
         case .general: return "通用"
+        case .history: return "历史"
         case .diagnostics: return "日志"
         case .about: return "关于"
         }
@@ -26,9 +30,9 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     public var sfSymbol: String {
         switch self {
         case .models: return "square.stack.3d.up"
-        case .history: return "clock.arrow.circlepath"
         case .triggers: return "keyboard"
         case .general: return "gearshape"
+        case .history: return "clock.arrow.circlepath"
         case .diagnostics: return "doc.text.magnifyingglass"
         case .about: return "info.circle"
         }
@@ -37,15 +41,29 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
 @MainActor
 public final class SettingsTabRouter: ObservableObject {
-    @Published public var selectedTab: SettingsTab = .models
+    private static let lastTabKey = "dotsay.settings.lastSelectedTab"
 
-    public init() {}
+    @Published public var selectedTab: SettingsTab {
+        didSet {
+            UserDefaults.standard.set(selectedTab.rawValue, forKey: Self.lastTabKey)
+        }
+    }
+
+    public init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.lastTabKey),
+           let saved = SettingsTab(rawValue: raw) {
+            self.selectedTab = saved
+        } else {
+            self.selectedTab = .models
+        }
+    }
 }
 
 @MainActor
-public final class SettingsWindowController {
+public final class SettingsWindowController: NSObject, NSToolbarDelegate {
     private var window: NSWindow?
     private var closeObserver: NSObjectProtocol?
+    private var tabCancellable: AnyCancellable?
     private let store: ConfigStore
     private let historyStore: HistoryStore
     private let updateChecker: UpdateChecker
@@ -86,6 +104,7 @@ public final class SettingsWindowController {
         self.onOpenUpdateWindow = onOpenUpdateWindow
         self.onStartInAppUpdate = onStartInAppUpdate
         self.inputMonitorMode = inputMonitorMode
+        super.init()
     }
 
     deinit {
@@ -100,6 +119,7 @@ public final class SettingsWindowController {
         }
 
         if let window = window {
+            syncWindowChrome(for: tabRouter.selectedTab, window: window)
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -122,11 +142,27 @@ public final class SettingsWindowController {
         )
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
-        window.title = "DotSay 设置"
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.setContentSize(NSSize(width: 660, height: 560))
+        window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
+
+        let toolbar = NSToolbar(identifier: "DotSaySettingsToolbar")
+        toolbar.delegate = self
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        toolbar.displayMode = .iconAndLabel
+        window.toolbar = toolbar
+
+        syncWindowChrome(for: tabRouter.selectedTab, window: window)
+        window.setContentSize(NSSize(width: 660, height: 520))
         window.isReleasedWhenClosed = false
         window.center()
+
+        tabCancellable = tabRouter.$selectedTab
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak window] selected in
+                guard let window = window else { return }
+                self?.syncWindowChrome(for: selected, window: window)
+            }
 
         removeCloseObserver()
         closeObserver = NotificationCenter.default.addObserver(
@@ -143,6 +179,49 @@ public final class SettingsWindowController {
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncWindowChrome(for tab: SettingsTab, window: NSWindow) {
+        window.title = tab.title
+        if window.toolbar?.selectedItemIdentifier != tab.toolbarIdentifier {
+            window.toolbar?.selectedItemIdentifier = tab.toolbarIdentifier
+        }
+    }
+
+    @objc private func selectToolbarTab(_ sender: NSToolbarItem) {
+        guard let tab = SettingsTab.allCases.first(where: { $0.toolbarIdentifier == sender.itemIdentifier }) else {
+            return
+        }
+        tabRouter.selectedTab = tab
+    }
+
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    public func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    public func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard let tab = SettingsTab.allCases.first(where: { $0.toolbarIdentifier == itemIdentifier }) else {
+            return nil
+        }
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = tab.title
+        item.paletteLabel = tab.title
+        item.image = NSImage(systemSymbolName: tab.sfSymbol, accessibilityDescription: tab.title)
+        item.target = self
+        item.action = #selector(selectToolbarTab(_:))
+        return item
     }
 
     private func removeCloseObserver() {

@@ -112,6 +112,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let aboutMenuItem = NSMenuItem(title: "关于 DotSay", action: #selector(openAboutTab), keyEquivalent: "")
         aboutMenuItem.target = self
         appMenu.addItem(aboutMenuItem)
+        appMenu.addItem(.separator())
+        let settingsMenuItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsMenuItem.target = self
+        appMenu.addItem(settingsMenuItem)
         let checkUpdateMenuItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
         checkUpdateMenuItem.target = self
         appMenu.addItem(checkUpdateMenuItem)
@@ -180,21 +184,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.removeAllItems()
         LaunchAtLoginManager.shared.refresh()
 
-        if coordinator.iconState == .attention {
-            let warnItem = makeMenuItem(title: coordinator.statusText, action: #selector(openSettings))
-            warnItem.target = self
-            menu.addItem(warnItem)
+        let needsAttention = coordinator.iconState == .attention
+        let monitorStopped = !coordinator.inputMonitor.isRunning
+        if needsAttention || monitorStopped {
+            if needsAttention {
+                let warnItem = makeMenuItem(title: coordinator.statusText, action: #selector(openSettings))
+                warnItem.target = self
+                menu.addItem(warnItem)
+            }
+            if monitorStopped {
+                let restartItem = makeMenuItem(title: "重启输入监听", action: #selector(restartMonitor))
+                restartItem.target = self
+                menu.addItem(restartItem)
+            }
             menu.addItem(.separator())
         }
 
-        if coordinator.hasRetryableFailedAudio {
-            let retryItem = makeMenuItem(title: "重试上次转写", action: #selector(retryLastFailedTranscription))
-            retryItem.target = self
-            menu.addItem(retryItem)
-            menu.addItem(.separator())
-        }
-
-        let pasteRecentItem = makeMenuItem(title: "粘贴最近的转写", action: nil)
+        let pasteRecentItem = makeMenuItem(title: "最近转写", action: nil)
         let recentEntries = Array(coordinator.historyStore.entries.prefix(10))
         if recentEntries.isEmpty {
             pasteRecentItem.isEnabled = false
@@ -228,12 +234,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         menu.addItem(pasteRecentItem)
 
-        if !coordinator.hasRetryableFailedAudio {
-            let retranscribeItem = makeMenuItem(title: "重新转写上一次录音", action: #selector(retryLastFailedTranscription))
-            retranscribeItem.target = self
-            retranscribeItem.isEnabled = coordinator.hasLastRecording
-            menu.addItem(retranscribeItem)
-        }
+        let retranscribeTitle = coordinator.hasRetryableFailedAudio ? "重试上次转写" : "重新转写上一次录音"
+        let retranscribeItem = makeMenuItem(title: retranscribeTitle, action: #selector(retryLastFailedTranscription))
+        retranscribeItem.target = self
+        retranscribeItem.isEnabled = coordinator.hasRetryableFailedAudio || coordinator.hasLastRecording
+        menu.addItem(retranscribeItem)
 
         menu.addItem(.separator())
 
@@ -241,12 +246,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         launchItem.target = self
         launchItem.state = LaunchAtLoginManager.shared.isEnabled ? .on : .off
         menu.addItem(launchItem)
-
-        if !coordinator.inputMonitor.isRunning {
-            let restartItem = makeMenuItem(title: "重启输入监听", action: #selector(restartMonitor))
-            restartItem.target = self
-            menu.addItem(restartItem)
-        }
 
         menu.addItem(.separator())
 
@@ -279,10 +278,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         updateItem.target = self
         menu.addItem(updateItem)
 
-        let aboutItem = makeMenuItem(
-            title: "关于 DotSay (\(AppMetadata.formattedVersion))",
-            action: #selector(openAboutTab)
-        )
+        let aboutItem = makeMenuItem(title: "关于 DotSay", action: #selector(openAboutTab))
         aboutItem.target = self
         menu.addItem(aboutItem)
 

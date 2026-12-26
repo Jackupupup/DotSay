@@ -94,3 +94,12 @@
 - 修复 clean/structured 守卫误杀、完整三档 Prompt、旧词典幂等补迁、百炼终稿等待与分片累加、普通键 repeat 误判 chorded。
 - 新增去口水词/自我纠正、WS 时序、输入 repeat、备份词典补迁单测。`swift test` 162 项、20 个 Suite 全部通过。
 - native 签名版已重新安装并重启，配置 `polishPreset=clean`、`llmPipeline.hotwords` 已迁入 1 条旧词条，配置权限 `0600`。
+
+## 2026-12-26 · Apple HIG 原生界面减法重构
+
+- 快进合入 `main`（`fbc5ca1`），严格保持 `HUDPanelController.swift`（录音胶囊）和 `LegacyCompatibility.swift`（旧配置解码兼容）零改动，全程未使用 `@State` 与 `XCTest`。
+- 4 批重构共修改 11 个文件（`+1175 / -2204` 行，净删 1029 行冗余装饰代码）：
+  - **菜单栏与图标**：主菜单补齐 `设置… (⌘,)`，下拉菜单收敛为固定结构并去掉版本号后缀，状态栏非待机态图标改为在绘制回调内通过 `NSAppearance.currentDrawing()` 动态使用系统语义色。
+  - **设置窗口与 6 个 Tab**：移除手绘顶部标签栏，改用原生 `NSToolbar`（`.preference` 样式、`window.styleMask = [.titled, .closable]`、记忆上次 Tab、切页同步窗口标题，顺序 `模型 | 触发 | 通用 | 历史 | 日志 | 关于`）；`模型 / 触发 / 通用 / 关于` 全面迁入 `Form(.grouped)` + `LabeledContent`；`历史 / 日志` 改用 `List(.inset)` 与原生空态；键鼠录制器统一为语义色与标准字阶。
+  - **模型弹窗与辅助窗口**：`ASRProfileEditorSheet` / `LLMProfileEditorSheet` 统一为 `660×480` 原生 `List(.sidebar)` + `Form(.grouped)` + `DisclosureGroup("高级设置")`；引导页、模型弹窗与设置页清理已下线的 `LocalASR` UI 残影（引导页传入 `existingProfiles` 启用同厂商凭据复用）；权限恢复窗与软件更新窗去除多余描边卡片、胶囊徽章与角标。
+- 每批均通过 `./scripts/build_app.sh --native` 编译与 `codesign --verify` 签名校验（最新产物 `build/DotSay.app`，arm64 Release，27.64s）；下一步待用户安装验收浅/深色模式、各 Tab 与窗口交互。

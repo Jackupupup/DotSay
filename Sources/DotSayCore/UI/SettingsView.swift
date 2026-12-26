@@ -103,7 +103,6 @@ public struct SettingsView: View {
 
     @StateObject private var vm = SettingsViewModel()
     @ObservedObject private var launchAtLogin = LaunchAtLoginManager.shared
-    @ObservedObject private var localASR = LocalASRManager.shared
     private let permissionRefreshTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
     @MainActor
@@ -137,33 +136,24 @@ public struct SettingsView: View {
         self.inputMonitorMode = inputMonitorMode
     }
 
-    private var hasMissingPermission: Bool {
-        !vm.micGranted || !vm.inputGranted || !vm.axGranted
-    }
-
     public var body: some View {
-        VStack(spacing: 0) {
-            settingsTopBar
-            Divider()
-            Group {
-                switch tabRouter.selectedTab {
-                case .models:
-                    modelsTab
-                case .history:
-                    historyTab
-                case .triggers:
-                    triggersTab
-                case .general:
-                    generalTab
-                case .diagnostics:
-                    DiagnosticLogView()
-                case .about:
-                    aboutTab
-                }
+        Group {
+            switch tabRouter.selectedTab {
+            case .models:
+                modelsTab
+            case .triggers:
+                triggersTab
+            case .general:
+                generalTab
+            case .history:
+                historyTab
+            case .diagnostics:
+                DiagnosticLogView()
+            case .about:
+                aboutTab
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 660, height: 560)
+        .frame(width: 660, height: 520)
         .onAppear {
             refreshPermissions()
         }
@@ -214,202 +204,83 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Top Tab Bar (macOS Preferences Style)
-
-    private var settingsTopBar: some View {
-        HStack(spacing: 6) {
-            ForEach(SettingsTab.allCases) { tab in
-                let isSelected = tabRouter.selectedTab == tab
-                Button {
-                    tabRouter.selectedTab = tab
-                } label: {
-                    VStack(spacing: 4) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: tab.sfSymbol)
-                                .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
-                                .frame(height: 18)
-
-                            if tab == .general && hasMissingPermission {
-                                Circle()
-                                    .fill(Color.orange)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 6, y: -1)
-                            } else if tab == .about && updateChecker.availableRelease != nil {
-                                Circle()
-                                    .fill(Color.accentColor)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 6, y: -1)
-                            }
-                        }
-
-                        Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    }
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 74, height: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .settingsFocusEffectDisabled()
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
     // MARK: - Home Tab: Priority-ordered Models
 
-    private var localOfflineCloudOverlapNotice: String? {
-        let readyASR = store.config.asrProfiles.filter { $0.enabled && $0.hasValidCredentials }
-        guard readyASR.first?.kind == .localSenseVoice else { return nil }
-        let hasCloudBackupASR = readyASR.dropFirst().contains { $0.kind != .localSenseVoice }
-        let hasCloudLLM = store.config.llmPipeline.enabled
-            && store.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
-        switch (hasCloudBackupASR, hasCloudLLM) {
-        case (true, true):
-            return "当前主听写为本地离线，但同时启用了云端备用听写与云端 AI 润色：本地识别失败时音频会降级发往云端备用模型，且转写文本会发往云端 AI 润色。如需 100% 离线，请关闭云端模型与 AI 处理。"
-        case (true, false):
-            return "当前主听写为本地离线，但队列中仍启用了云端备用听写：本地识别失败或未识别出内容时，音频会自动顺延发往云端备用模型。如需 100% 离线，请关闭云端备用模型。"
-        case (false, true):
-            return "当前语音识别在本地离线完成，但已开启云端 AI 处理：转写文本会发往云端 AI 润色。如需 100% 离线，请关闭下方「AI 处理模型」。"
-        case (false, false):
-            return nil
-        }
-    }
-
     private var modelsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let notice = localOfflineCloudOverlapNotice {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.orange)
-                            .padding(.top, 1)
-                        Text(notice)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.orange.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.orange.opacity(0.24), lineWidth: 1)
-                    )
-                }
-                asrSection
-                Divider()
-                llmSection
-            }
-            .padding(18)
+        Form {
+            asrSection
+            llmSection
+            polishSection
         }
+        .formStyle(.grouped)
     }
 
-    private func sectionRoleBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.secondary.opacity(0.12))
-            )
+    private var visibleASRProfiles: [ASRProfile] {
+        store.config.asrProfiles.filter { $0.vendor != .local && $0.kind != .localSenseVoice }
     }
 
     private var asrSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("听写模型（语音转文字）")
-                            .font(.headline)
-                        sectionRoleBadge("必选")
-                    }
-                    Text(store.config.asrProfiles.count > 1 ? "按从上到下顺序调用，失败自动顺延" : "将语音转为文字，至少启用一个有效模型")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    vm.editingASR = ASREditRequest(profile: .doubaoDefault(), isNew: true)
-                } label: {
-                    Label("添加听写模型", systemImage: "plus")
-                }
-                .controlSize(.small)
-            }
+        let profiles = visibleASRProfiles
+        let isReorderable = profiles.count > 1
 
-            let visibleASRProfiles = store.config.asrProfiles.filter { $0.vendor != .local && $0.kind != .localSenseVoice }
-            if visibleASRProfiles.isEmpty {
-                emptyCard(text: "尚未添加听写模型，请点击右上角「添加听写模型」。")
+        return Section {
+            if profiles.isEmpty {
+                Text("尚未添加听写模型，点击右上角「添加」开始配置。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
-                let isReorderable = visibleASRProfiles.count > 1
-                VStack(spacing: 8) {
-                    ForEach(visibleASRProfiles) { profile in
-                        let card = modelRowCard(
-                            vendorBadge: profile.vendor.shortBadge,
-                            name: profile.name,
-                            subtitle: profile.summarySubtitle,
-                            enabled: profile.enabled,
-                            ready: profile.hasValidCredentials,
-                            unreadyLabel: "未填凭据",
-                            isReorderable: isReorderable,
-                            isDragging: vm.draggingASRID == profile.id,
-                            onToggle: { isOn in
-                                store.update { cfg in
-                                    if let idx = cfg.asrProfiles.firstIndex(where: { $0.id == profile.id }) {
-                                        cfg.asrProfiles[idx].enabled = isOn
-                                    }
-                                }
-                            },
-                            onEdit: {
-                                vm.editingASR = ASREditRequest(profile: profile, isNew: false)
-                            },
-                            onDelete: {
-                                store.update { cfg in
-                                    cfg.asrProfiles.removeAll { $0.id == profile.id }
+                ForEach(profiles) { profile in
+                    let row = modelRow(
+                        vendorBadge: profile.vendor.shortBadge,
+                        name: profile.name,
+                        subtitle: profile.summarySubtitle,
+                        enabled: profile.enabled,
+                        ready: profile.hasValidCredentials,
+                        isReorderable: isReorderable,
+                        isDragging: vm.draggingASRID == profile.id,
+                        onToggle: { isOn in
+                            store.update { cfg in
+                                if let idx = cfg.asrProfiles.firstIndex(where: { $0.id == profile.id }) {
+                                    cfg.asrProfiles[idx].enabled = isOn
                                 }
                             }
-                        )
-                        if isReorderable {
-                            card
-                                .onDrag {
-                                    vm.draggingASRID = profile.id
-                                    return NSItemProvider(object: profile.id.uuidString as NSString)
-                                }
-                                .onDrop(
-                                    of: [.text],
-                                    delegate: ModelReorderDropDelegate(
-                                        targetID: profile.id,
-                                        getDraggingID: { vm.draggingASRID },
-                                        clearDragging: { vm.clearDragging() },
-                                        move: { fromID, toID in
-                                            store.update { cfg in
-                                                guard let fromIndex = cfg.asrProfiles.firstIndex(where: { $0.id == fromID }),
-                                                      let toIndex = cfg.asrProfiles.firstIndex(where: { $0.id == toID }),
-                                                      fromIndex != toIndex else { return }
-                                                cfg.asrProfiles.move(
-                                                    fromOffsets: IndexSet(integer: fromIndex),
-                                                    toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
-                                                )
-                                            }
-                                        }
-                                    )
-                                )
-                        } else {
-                            card
+                        },
+                        onEdit: {
+                            vm.editingASR = ASREditRequest(profile: profile, isNew: false)
+                        },
+                        onDelete: {
+                            store.update { cfg in
+                                cfg.asrProfiles.removeAll { $0.id == profile.id }
+                            }
                         }
+                    )
+                    if isReorderable {
+                        row
+                            .onDrag {
+                                vm.draggingASRID = profile.id
+                                return NSItemProvider(object: profile.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.text],
+                                delegate: ModelReorderDropDelegate(
+                                    targetID: profile.id,
+                                    getDraggingID: { vm.draggingASRID },
+                                    clearDragging: { vm.clearDragging() },
+                                    move: { fromID, toID in
+                                        store.update { cfg in
+                                            guard let fromIndex = cfg.asrProfiles.firstIndex(where: { $0.id == fromID }),
+                                                  let toIndex = cfg.asrProfiles.firstIndex(where: { $0.id == toID }),
+                                                  fromIndex != toIndex else { return }
+                                            cfg.asrProfiles.move(
+                                                fromOffsets: IndexSet(integer: fromIndex),
+                                                toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+                                            )
+                                        }
+                                    }
+                                )
+                            )
+                    } else {
+                        row
                     }
                 }
                 .onHover { hovering in
@@ -418,130 +289,129 @@ public struct SettingsView: View {
                     }
                 }
             }
+        } header: {
+            HStack {
+                Text("听写模型")
+                Spacer()
+                Button {
+                    vm.editingASR = ASREditRequest(profile: .doubaoDefault(), isNew: true)
+                } label: {
+                    Label("添加", systemImage: "plus")
+                }
+                .controlSize(.small)
+            }
+        } footer: {
+            Text(profiles.count > 1 ? "按顺序调用，拖动可调整优先级，失败自动顺延。" : "将语音转为文字，至少启用一个有效模型。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
     private var llmSectionSubtitle: String {
         if !store.config.llmPipeline.enabled {
-            return "已关闭，当前直接输出原始听写文本"
+            return "已关闭，当前直接输出原始听写文本。"
         }
         if store.config.llmPipeline.profiles.count > 1 {
-            return "内置语音错听纠错，按从上到下顺序调用，失败自动保留原文"
+            return "按顺序调用，失败自动保留原文。"
         }
-        return "内置语音错听纠错，并按下方风格处理听写结果，失败自动保留原文"
+        return "用于纠错与润色，失败自动保留原文。"
     }
 
     private var llmSection: some View {
         let isAIActive = store.config.llmPipeline.enabled
+        let profiles = store.config.llmPipeline.profiles
+        let isReorderable = profiles.count > 1
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("AI 处理模型")
-                            .font(.headline)
-                        sectionRoleBadge("可选")
-                    }
-                    Text(llmSectionSubtitle)
-                        .font(.caption)
+        return Section {
+            Group {
+                if profiles.isEmpty {
+                    Text("尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 10) {
-                    Button {
-                        vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
-                    } label: {
-                        Label("添加 AI 模型", systemImage: "plus")
+                } else {
+                    ForEach(profiles) { profile in
+                        let row = modelRow(
+                            vendorBadge: profile.preset.shortBadge,
+                            name: profile.name,
+                            subtitle: profile.summarySubtitle,
+                            enabled: profile.enabled,
+                            ready: profile.hasValidCredentials,
+                            isReorderable: isReorderable,
+                            isDragging: vm.draggingLLMID == profile.id,
+                            onToggle: { isOn in
+                                store.update { cfg in
+                                    if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
+                                        cfg.llmPipeline.profiles[idx].enabled = isOn
+                                    }
+                                }
+                            },
+                            onEdit: {
+                                vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
+                            },
+                            onDelete: {
+                                store.update { cfg in
+                                    cfg.llmPipeline.profiles.removeAll { $0.id == profile.id }
+                                }
+                            }
+                        )
+                        if isReorderable {
+                            row
+                                .onDrag {
+                                    vm.draggingLLMID = profile.id
+                                    return NSItemProvider(object: profile.id.uuidString as NSString)
+                                }
+                                .onDrop(
+                                    of: [.text],
+                                    delegate: ModelReorderDropDelegate(
+                                        targetID: profile.id,
+                                        getDraggingID: { vm.draggingLLMID },
+                                        clearDragging: { vm.clearDragging() },
+                                        move: { fromID, toID in
+                                            store.update { cfg in
+                                                guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
+                                                      let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
+                                                      fromIndex != toIndex else { return }
+                                                cfg.llmPipeline.profiles.move(
+                                                    fromOffsets: IndexSet(integer: fromIndex),
+                                                    toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+                                                )
+                                            }
+                                        }
+                                    )
+                                )
+                        } else {
+                            row
+                        }
                     }
-                    .controlSize(.small)
+                    .onHover { hovering in
+                        if hovering && NSEvent.pressedMouseButtons == 0 {
+                            vm.clearDragging()
+                        }
+                    }
+                }
+            }
+            .opacity(isAIActive ? 1.0 : 0.55)
+        } header: {
+            HStack {
+                Text("AI 处理")
+                Spacer()
+                Button {
+                    vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
+                } label: {
+                    Label("添加", systemImage: "plus")
+                }
+                .controlSize(.small)
 
-                    Toggle("", isOn: binding(\.llmPipeline.enabled))
+                Toggle("", isOn: binding(\.llmPipeline.enabled))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .help("开启或关闭 AI 后处理")
-                }
             }
-
-            VStack(alignment: .leading, spacing: 12) {
-                Group {
-                    if store.config.llmPipeline.profiles.isEmpty {
-                        emptyCard(text: "尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
-                    } else {
-                        let isReorderable = store.config.llmPipeline.profiles.count > 1
-                        VStack(spacing: 8) {
-                            ForEach(store.config.llmPipeline.profiles) { profile in
-                                let card = modelRowCard(
-                                    vendorBadge: profile.preset.shortBadge,
-                                    name: profile.name,
-                                    subtitle: profile.summarySubtitle,
-                                    enabled: profile.enabled,
-                                    ready: profile.hasValidCredentials,
-                                    isReorderable: isReorderable,
-                                    isDragging: vm.draggingLLMID == profile.id,
-                                    onToggle: { isOn in
-                                        store.update { cfg in
-                                            if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
-                                                cfg.llmPipeline.profiles[idx].enabled = isOn
-                                            }
-                                        }
-                                    },
-                                    onEdit: {
-                                        vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
-                                    },
-                                    onDelete: {
-                                        store.update { cfg in
-                                            cfg.llmPipeline.profiles.removeAll { $0.id == profile.id }
-                                        }
-                                    }
-                                )
-                                if isReorderable {
-                                    card
-                                        .onDrag {
-                                            vm.draggingLLMID = profile.id
-                                            return NSItemProvider(object: profile.id.uuidString as NSString)
-                                        }
-                                        .onDrop(
-                                            of: [.text],
-                                            delegate: ModelReorderDropDelegate(
-                                                targetID: profile.id,
-                                                getDraggingID: { vm.draggingLLMID },
-                                                clearDragging: { vm.clearDragging() },
-                                                move: { fromID, toID in
-                                                    store.update { cfg in
-                                                        guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
-                                                              let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
-                                                              fromIndex != toIndex else { return }
-                                                        cfg.llmPipeline.profiles.move(
-                                                            fromOffsets: IndexSet(integer: fromIndex),
-                                                            toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        )
-                                } else {
-                                    card
-                                }
-                            }
-                        }
-                        .onHover { hovering in
-                            if hovering && NSEvent.pressedMouseButtons == 0 {
-                                vm.clearDragging()
-                            }
-                        }
-                    }
-                }
-                .opacity(isAIActive ? 1.0 : 0.52)
-
-                polishSection
-                    .opacity(isAIActive ? 1.0 : 0.65)
-
-                if store.config.llmPipeline.polishPreset == .custom {
-                    promptSection
-                        .opacity(store.config.llmPipeline.enabled ? 1.0 : 0.65)
-                }
-            }
+        } footer: {
+            Text(llmSectionSubtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -560,40 +430,97 @@ public struct SettingsView: View {
     }
 
     private var polishSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("", selection: Binding(
-                get: { store.config.llmPipeline.polishPreset },
-                set: { value in
-                    store.update { cfg in
-                        cfg.polishPreset = value
-                        cfg.llmPipeline.polishPreset = value
+        let isAIActive = store.config.llmPipeline.enabled
+
+        return Section {
+            Group {
+                LabeledContent("整理风格") {
+                    Picker("", selection: Binding(
+                        get: { store.config.llmPipeline.polishPreset },
+                        set: { value in
+                            store.update { cfg in
+                                cfg.polishPreset = value
+                                cfg.llmPipeline.polishPreset = value
+                            }
+                        }
+                    )) {
+                        ForEach(PolishPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 320)
+                }
+
+                if store.config.llmPipeline.polishPreset == .custom {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("自定义提示词")
+                                .font(.callout)
+                            Spacer()
+                            Button("清空") {
+                                store.update { $0.llmPipeline.systemPrompt = "" }
+                            }
+                            .controlSize(.small)
+                            .disabled(!store.config.llmPipeline.hasEffectivePrompt)
+
+                            Button("恢复默认") {
+                                store.update { $0.llmPipeline.systemPrompt = LLMConfig.defaultSystemPrompt }
+                            }
+                            .controlSize(.small)
+                            .disabled(store.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
+                        }
+
+                        ZStack(alignment: .topLeading) {
+                            TextEditor(text: binding(\.llmPipeline.systemPrompt))
+                                .font(.callout)
+                                .frame(height: 84)
+                                .padding(2)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                                )
+
+                            if store.config.llmPipeline.systemPrompt.isEmpty {
+                                Text("留空则仅运行底层纠错；填写后将叠加自定义风格。")
+                                    .font(.callout)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     }
                 }
-            )) {
-                ForEach(PolishPreset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
+
+                DisclosureGroup("专有词纠正（\(store.config.llmPipeline.hotwords.entries.count) 条）", isExpanded: $vm.isHotwordsExpanded) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("每行一条：正词 | 别名1 | 别名2")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: hotwordTextBinding)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(height: 72)
+                            .padding(2)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                            )
+                    }
+                    .padding(.top, 4)
                 }
             }
-            .pickerStyle(.segmented)
-
+            .opacity(isAIActive ? 1.0 : 0.55)
+        } header: {
+            Text("整理风格与专有词")
+        } footer: {
             Text(explanation(for: store.config.llmPipeline.polishPreset))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-
-            DisclosureGroup("专有词纠正（\(store.config.llmPipeline.hotwords.entries.count) 条）", isExpanded: $vm.isHotwordsExpanded) {
-                Text("每行填写正词 | 别名1 | 别名2。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: hotwordTextBinding)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .frame(height: 72)
-                    .padding(2)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.22), lineWidth: 1))
-            }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
     }
 
     private func explanation(for preset: PolishPreset) -> String {
@@ -601,87 +528,36 @@ public struct SettingsView: View {
         case .light: return "只修正错字、标点和明显口吃，尽量保留原话。"
         case .clean: return "去掉口水词和自我改口，让日常听写更顺畅。"
         case .structured: return "适合长段口述，会按主题分段并整理明确要点。"
-        case .custom: return "按你下面填写的自定义提示词处理。"
+        case .custom: return "按上方填写的自定义提示词处理；留空保留原话。"
         }
     }
 
-    private var promptStatusBadgeText: String {
-        if !store.config.llmPipeline.hasEffectivePrompt {
-            return "仅底层纠错"
-        }
-        if LLMConfig.isBuiltInConservativePrompt(store.config.llmPipeline.systemPrompt) {
-            return "默认"
-        }
-        return "已自定义"
-    }
-
-    private var promptSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("处理风格提示词")
-                    .font(.subheadline.weight(.semibold))
-                sectionRoleBadge(promptStatusBadgeText)
-                Spacer()
-            }
-
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: binding(\.llmPipeline.systemPrompt))
-                    .font(.system(size: 11.5))
-                    .frame(height: 88)
-                    .padding(2)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
-                    )
-
-                if store.config.llmPipeline.systemPrompt.isEmpty {
-                    Text("留空则仅运行底层内核（纠语音错听、保留自然标点与原话）；填写后将叠加自定义输出风格。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .allowsHitTesting(false)
-                }
-            }
-
-            HStack(spacing: 8) {
-                Text("语音错听还原、自然标点、忠于原话与防回答均已内置；留空保留原话，关闭 AI 请使用上方开关。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("清空") {
-                    store.update { $0.llmPipeline.systemPrompt = "" }
-                }
-                .controlSize(.small)
-                .disabled(!store.config.llmPipeline.hasEffectivePrompt)
-
-                Button("恢复默认") {
-                    store.update { $0.llmPipeline.systemPrompt = LLMConfig.defaultSystemPrompt }
-                }
-                .controlSize(.small)
-                .disabled(store.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
-            }
-        }
-    }
-
-    private func modelRowCard(
+    private func modelRow(
         vendorBadge: String,
         name: String,
         subtitle: String,
         enabled: Bool,
         ready: Bool,
-        unreadyLabel: String = "未填凭据",
         isReorderable: Bool,
         isDragging: Bool,
         onToggle: @escaping (Bool) -> Void,
         onEdit: @escaping () -> Void,
         onDelete: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 12) {
+        let detailText: String = {
+            if subtitle.hasPrefix("百炼") && vendorBadge == "阿里云百炼" {
+                return subtitle
+            }
+            if subtitle.localizedCaseInsensitiveContains(vendorBadge) {
+                return subtitle
+            }
+            return "\(vendorBadge) · \(subtitle)"
+        }()
+
+        return HStack(spacing: 10) {
             if isReorderable {
                 Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.tertiary)
                     .help("拖动调整顺序")
             }
@@ -692,29 +568,17 @@ public struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(ready ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(vendorBadge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.secondary.opacity(0.12))
-                        )
                     Text(name)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.body)
                         .foregroundStyle(enabled ? .primary : .secondary)
                         .lineLimit(1)
                     if !ready {
-                        Text(unreadyLabel)
-                            .font(.system(size: 10))
+                        Text("未填凭据")
+                            .font(.caption)
                             .foregroundStyle(.orange)
                     }
                 }
-                Text(subtitle)
+                Text(detailText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -727,37 +591,14 @@ public struct SettingsView: View {
 
             Button(action: onDelete) {
                 Image(systemName: "trash")
-                    .font(.system(size: 11))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
             .help("删除")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(isDragging ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.18), lineWidth: isDragging ? 1.5 : 1)
-        )
         .opacity(isDragging ? 0.35 : 1.0)
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    private func emptyCard(text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
-                    .foregroundStyle(Color.secondary.opacity(0.35))
-            )
+        .contentShape(Rectangle())
     }
 
     // MARK: - History Tab
@@ -775,12 +616,38 @@ public struct SettingsView: View {
     private var historyTab: some View {
         let filtered = filteredHistoryEntries
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                TextField("搜索历史记录…", text: $vm.historySearchQuery)
-                    .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索历史记录", text: $vm.historySearchQuery)
+                        .textFieldStyle(.plain)
+                    if !vm.historySearchQuery.isEmpty {
+                        Button {
+                            vm.historySearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("清除搜索")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                )
 
-                Text("共 \(filtered.count) 条")
-                    .font(.caption)
+                Text("\(filtered.count) 条")
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize()
 
@@ -791,41 +658,64 @@ public struct SettingsView: View {
                 .controlSize(.small)
                 .disabled(historyStore.entries.isEmpty)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
-            ScrollView {
-                if filtered.isEmpty {
-                    emptyCard(
-                        text: historyStore.entries.isEmpty
-                            ? "暂无转写记录。使用快捷键或鼠标侧键完成一次语音输入后，最近 500 条结果会保存在本地。"
-                            : "没有匹配的记录。"
-                    )
-                    .padding(.horizontal, 18)
-                    .padding(.top, 4)
-                } else {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filtered) { entry in
-                            historyEntryCard(entry)
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 18)
-                    .padding(.top, 2)
+            Divider()
+
+            if filtered.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: historyStore.entries.isEmpty ? "clock.arrow.circlepath" : "magnifyingglass")
+                        .font(.system(size: 28, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                    Text(historyStore.entries.isEmpty ? "暂无转写记录" : "没有匹配的记录")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                    Text(historyStore.entries.isEmpty ? "完成一次语音输入后，最近 500 条结果会保存在本机。" : "请尝试更换搜索关键词。")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(filtered) { entry in
+                        historyEntryRow(entry)
+                    }
+                }
+                .listStyle(.inset)
             }
         }
     }
 
-    private func historyEntryCard(_ entry: HistoryEntry) -> some View {
+    private func historyEntryRow(_ entry: HistoryEntry) -> some View {
         let isExpanded = vm.expandedHistoryIDs.contains(entry.id)
         let isCopied = vm.copiedHistoryID == entry.id
 
-        return VStack(alignment: .leading, spacing: 8) {
+        var metaParts: [String] = [formatHistoryTimestamp(entry.createdAt)]
+        if let appName = entry.appName, !appName.isEmpty {
+            metaParts.append(appName)
+        }
+        if let elapsed = entry.elapsedSeconds {
+            metaParts.append(String(format: "%.1fs", elapsed))
+        }
+        if entry.copiedOnly {
+            metaParts.append("仅剪贴板")
+        }
+
+        let timingTooltip: String? = {
+            if let asrSec = entry.asrElapsedSeconds, let llmSec = entry.llmElapsedSeconds {
+                return String(format: "听写 %.2fs · AI %.2fs", asrSec, llmSec)
+            }
+            if let asrSec = entry.asrElapsedSeconds {
+                return String(format: "听写 %.2fs（未启用 AI 处理）", asrSec)
+            }
+            return nil
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Text(entry.finalText)
-                    .font(.system(size: 13))
+                    .font(.body)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -843,7 +733,7 @@ public struct SettingsView: View {
                         historyStore.delete(id: entry.id)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11))
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
@@ -852,49 +742,15 @@ public struct SettingsView: View {
             }
 
             HStack(spacing: 8) {
-                Text(formatHistoryTimestamp(entry.createdAt))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-
-                if let appName = entry.appName, !appName.isEmpty {
-                    Text(appName)
-                        .font(.system(size: 10.5))
+                if let timingTooltip {
+                    Text(metaParts.joined(separator: " · "))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.secondary.opacity(0.11))
-                        )
-                }
-
-                if let elapsed = entry.elapsedSeconds {
-                    if let asrSec = entry.asrElapsedSeconds, let llmSec = entry.llmElapsedSeconds {
-                        Text(String(format: "%.1fs (听写 %.1fs · AI %.1fs)", elapsed, asrSec, llmSec))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    } else if let asrSec = entry.asrElapsedSeconds {
-                        Text(String(format: "%.1fs (听写)", elapsed))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .help(String(format: "听写 %.2fs（未启用 AI 处理）", asrSec))
-                    } else {
-                        Text(String(format: "%.1fs", elapsed))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                if entry.copiedOnly {
-                    Text("剪贴板")
-                        .font(.system(size: 10))
+                        .help(timingTooltip)
+                } else {
+                    Text(metaParts.joined(separator: " · "))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.secondary.opacity(0.12))
-                        )
                 }
 
                 Spacer()
@@ -910,40 +766,31 @@ public struct SettingsView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(Color.accentColor)
                 }
             }
 
             if isExpanded && entry.hasAIChange {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("识别原文")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                    Text(entry.rawASRText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .top, spacing: 8) {
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(width: 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("识别原文")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.tertiary)
+                        Text(entry.rawASRText)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(Color.secondary.opacity(0.08))
-                )
+                .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-        )
+        .padding(.vertical, 4)
     }
 
     private static let historyTodayFormatter: DateFormatter = {
@@ -969,10 +816,8 @@ public struct SettingsView: View {
 
     private var triggersTab: some View {
         Form {
-            Section("快捷触发") {
-                HStack {
-                    Text("触发快捷键")
-                    Spacer()
+            Section {
+                LabeledContent("触发快捷键") {
                     ShortcutRecorderView(
                         binding: binding(\.trigger.hotkey),
                         onCapturingChanged: onCapturingShortcutChanged
@@ -981,9 +826,7 @@ public struct SettingsView: View {
 
                 Toggle("启用鼠标触发", isOn: binding(\.trigger.mouseEnabled))
 
-                HStack {
-                    Text("鼠标触发按键")
-                    Spacer()
+                LabeledContent("鼠标触发按键") {
                     MouseButtonRecorderView(
                         button: binding(\.trigger.mouseButton),
                         onStartCapturing: onStartCapturingMouseButton,
@@ -991,11 +834,12 @@ public struct SettingsView: View {
                     )
                 }
                 .disabled(!store.config.trigger.mouseEnabled)
-
-                Text("MX Anywhere 3 / 3S 等鼠标若由固件缓存后退键长按，请在驱动中留空或恢复默认。需要 0ms 长按时可改绑前进侧键/中键，或使用 HoldShortcut 映射。")
+            } header: {
+                Text("快捷触发")
+            } footer: {
+                Text("若鼠标侧键被驱动拦截长按，请在驱动中留空该键，或改绑前进侧键 / 中键。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("录音与提示音") {
@@ -1019,30 +863,30 @@ public struct SettingsView: View {
                 Toggle("播放提示音", isOn: binding(\.behavior.playSoundEffects))
 
                 if store.config.behavior.playSoundEffects {
-                    HStack(spacing: 10) {
-                        Text("提示音量")
-                        Spacer()
-                        Slider(
-                            value: Binding(
-                                get: { store.config.behavior.soundVolume },
-                                set: { newValue in
-                                    guard abs(store.config.behavior.soundVolume - newValue) >= 0.001 else { return }
-                                    store.update { $0.behavior.soundVolume = newValue }
+                    LabeledContent("提示音量") {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { store.config.behavior.soundVolume },
+                                    set: { newValue in
+                                        guard abs(store.config.behavior.soundVolume - newValue) >= 0.001 else { return }
+                                        store.update { $0.behavior.soundVolume = newValue }
+                                    }
+                                ),
+                                in: 0.05...1.0,
+                                step: 0.05,
+                                onEditingChanged: { editing in
+                                    guard !editing else { return }
+                                    SoundFeedback.previewStart(volume: store.config.behavior.soundVolume)
                                 }
-                            ),
-                            in: 0.05...1.0,
-                            step: 0.05,
-                            onEditingChanged: { editing in
-                                guard !editing else { return }
-                                SoundFeedback.previewStart(volume: store.config.behavior.soundVolume)
-                            }
-                        )
-                        .frame(width: 150)
+                            )
+                            .frame(width: 150)
 
-                        Text("\(Int((store.config.behavior.soundVolume * 100).rounded()))%")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 36, alignment: .trailing)
+                            Text("\(Int((store.config.behavior.soundVolume * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 36, alignment: .trailing)
+                        }
                     }
                 }
             }
@@ -1064,22 +908,25 @@ public struct SettingsView: View {
                     }
                 ))
                 if launchAtLogin.requiresApproval {
-                    HStack {
-                        Text("需要在系统设置「登录项」中允许")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        Spacer()
+                    LabeledContent("需要在系统设置「登录项」中允许") {
                         Button("打开登录项") {
                             launchAtLogin.openLoginItemsSettings()
                         }
                         .controlSize(.small)
                     }
+                    .foregroundStyle(.orange)
                 }
             }
 
-            Section("上屏与胶囊") {
+            Section {
                 Toggle("完成后胶囊显示耗时", isOn: binding(\.behavior.showElapsedTime))
-                Toggle("无输入框或无法确认上屏时保留剪贴板副本", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
+                Toggle("无法确认上屏时保留到剪贴板", isOn: binding(\.behavior.copyToClipboardWhenNoTextInput))
+            } header: {
+                Text("上屏与胶囊")
+            } footer: {
+                Text("当目标输入框不可读或无焦点时，保留转写结果以便手动粘贴。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -1088,7 +935,7 @@ public struct SettingsView: View {
             } header: {
                 Text("智能上下文")
             } footer: {
-                Text("开启后，AI 润色时会附带当前应用名或光标前后文本（默认关闭；自动跳过密码框、密码管理器、终端及 .env 等敏感窗口）。")
+                Text("默认关闭；自动跳过密码框、密码管理器、终端及敏感文件窗口。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1098,7 +945,7 @@ public struct SettingsView: View {
                     title: "麦克风",
                     subtitle: "用于语音录入",
                     granted: vm.micGranted,
-                    actionTitle: vm.micGranted ? "已就绪" : "申请 / 设置",
+                    actionTitle: "申请 / 设置",
                     action: {
                         if AVCaptureStatus.isNotDetermined {
                             PermissionManager.requestMicrophone { _ in refreshPermissions() }
@@ -1111,7 +958,7 @@ public struct SettingsView: View {
                     title: "输入监控",
                     subtitle: "用于响应快捷键与鼠标按键",
                     granted: vm.inputGranted,
-                    actionTitle: vm.inputGranted ? "已就绪" : "打开设置",
+                    actionTitle: "打开设置",
                     action: {
                         _ = PermissionManager.requestInputMonitoring()
                         PermissionManager.openInputMonitoringSettings()
@@ -1121,7 +968,7 @@ public struct SettingsView: View {
                     title: "辅助功能",
                     subtitle: "用于自动粘贴转写结果",
                     granted: vm.axGranted,
-                    actionTitle: vm.axGranted ? "已就绪" : "申请 / 设置",
+                    actionTitle: "申请 / 设置",
                     action: {
                         _ = PermissionManager.requestAccessibilityPrompt()
                         PermissionManager.openAccessibilitySettings()
@@ -1129,20 +976,16 @@ public struct SettingsView: View {
                 )
 
                 if vm.micGranted && vm.inputGranted && vm.axGranted && vm.tapMode != .active {
-                    HStack {
-                        Text("快捷键监听尚未启动，点击重试")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        Spacer()
+                    LabeledContent("快捷键监听尚未启动") {
                         Button("重试") {
                             onRestartInputMonitor()
                             refreshPermissions()
                         }
                         .controlSize(.small)
                     }
+                    .foregroundStyle(.orange)
                 }
             }
-
         }
         .formStyle(.grouped)
     }
@@ -1162,86 +1005,66 @@ public struct SettingsView: View {
     }()
 
     private var aboutTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                aboutHeroCard
-                aboutUpdateCard
-                aboutSupportCard
-                aboutLinksCard
+        VStack(spacing: 0) {
+            aboutIdentityHeader
+            Form {
+                aboutUpdateSection
+                aboutSupportAndLinksSection
             }
-            .padding(16)
+            .formStyle(.grouped)
         }
     }
 
-    private var aboutHeroCard: some View {
-        HStack(spacing: 16) {
+    private var aboutIdentityHeader: some View {
+        HStack(spacing: 14) {
             if let icon = AppMetadata.appIconImage {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 56, height: 56)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(AppMetadata.displayName())
-                        .font(.title2.weight(.semibold))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(AppMetadata.displayName())
+                    .font(.title2.weight(.semibold))
 
-                    Button {
-                        SmartPaster.copyOnly("\(AppMetadata.displayName()) \(AppMetadata.formattedVersionWithBuild)")
-                        vm.markVersionCopied()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(vm.copiedVersionInfo ? "已复制版本信息" : "\(AppMetadata.formattedVersion) (Build \(AppMetadata.buildNumber))")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            if vm.copiedVersionInfo {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 9.5, weight: .bold))
-                            }
-                        }
-                        .foregroundStyle(vm.copiedVersionInfo ? Color.green : Color.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(vm.copiedVersionInfo ? Color.green.opacity(0.14) : Color.secondary.opacity(0.12))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("点击复制版本号")
-                }
-
-                Text("极致精简、纯原生 macOS 语音输入工具")
-                    .font(.system(size: 12.5))
+                Text("纯原生 macOS 语音输入工具")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
 
-                Text("macOS 13+ · Apple Silicon & Intel Universal")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Button {
+                    SmartPaster.copyOnly("\(AppMetadata.displayName()) \(AppMetadata.formattedVersionWithBuild)")
+                    vm.markVersionCopied()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(vm.copiedVersionInfo ? "已复制版本信息" : "\(AppMetadata.formattedVersion) (\(AppMetadata.buildNumber))")
+                            .font(.caption.monospaced())
+                        if vm.copiedVersionInfo {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(vm.copiedVersionInfo ? Color.green : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("点击复制版本号")
             }
 
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-        )
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 6)
     }
 
-    private var aboutUpdateCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var aboutUpdateSection: some View {
+        Section {
             HStack(spacing: 12) {
                 updateStatusIcon
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(updateStatusTitle)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.body.weight(.medium))
                     Text(updateStatusSubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1258,25 +1081,27 @@ public struct SettingsView: View {
             }
 
             if case .updateAvailable(let release) = updateChecker.state {
-                Divider()
-
                 if !release.releaseNotes.isEmpty {
                     ScrollView {
                         Text(release.releaseNotes)
-                            .font(.system(size: 12))
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: 130)
-                    .padding(10)
+                    .frame(maxHeight: 110)
+                    .padding(8)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.secondary.opacity(0.07))
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: .textBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
                     )
                 }
 
-                updaterStatusStrip
+                updaterStatusRow
 
                 HStack(spacing: 10) {
                     updatePrimaryActionButton(for: release)
@@ -1291,7 +1116,7 @@ public struct SettingsView: View {
             } else if case .failed = updateChecker.state {
                 HStack {
                     Spacer()
-                    Button("直接打开 GitHub Releases ↗") {
+                    Button("打开 GitHub Releases") {
                         NSWorkspace.shared.open(AppMetadata.releasesURL)
                     }
                     .buttonStyle(.link)
@@ -1299,34 +1124,14 @@ public struct SettingsView: View {
                 }
             }
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("启动时自动检查更新", isOn: binding(\.behavior.autoCheckForUpdates))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-
-                Text("每 24 小时最多检查一次，仅查询 GitHub Releases 公开版本号，不上传任何账号、音频或使用数据。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Toggle("启动时自动检查更新", isOn: binding(\.behavior.autoCheckForUpdates))
+        } header: {
+            Text("软件更新")
+        } footer: {
+            Text("每 24 小时最多检查一次，仅查询 GitHub Releases 公开版本号。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    updateChecker.availableRelease != nil
-                        ? Color.accentColor.opacity(0.35)
-                        : Color.secondary.opacity(0.16),
-                    lineWidth: 1
-                )
-        )
     }
 
     @ViewBuilder
@@ -1334,7 +1139,7 @@ public struct SettingsView: View {
         switch updateChecker.state {
         case .idle:
             Image(systemName: "arrow.triangle.2.circlepath.circle")
-                .font(.system(size: 20))
+                .font(.title3)
                 .foregroundStyle(.secondary)
         case .checking:
             ProgressView()
@@ -1342,37 +1147,37 @@ public struct SettingsView: View {
                 .frame(width: 20, height: 20)
         case .upToDate:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 20))
+                .font(.title3)
                 .foregroundStyle(.green)
         case .updateAvailable:
             Image(systemName: "arrow.down.circle.fill")
-                .font(.system(size: 20))
+                .font(.title3)
                 .foregroundStyle(Color.accentColor)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 20))
+                .font(.title3)
                 .foregroundStyle(.orange)
         }
     }
 
     @ViewBuilder
-    private var updaterStatusStrip: some View {
+    private var updaterStatusRow: some View {
         switch appUpdater.installState {
         case .downloading(_, let progress, let bytesReceived, let totalBytes):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text("正在下载更新…")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                     Spacer()
                     let receivedText = ByteCountFormatter.string(fromByteCount: max(0, bytesReceived), countStyle: .file)
                     if let totalBytes, totalBytes > 0 {
                         let totalText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
                         Text("\(receivedText) / \(totalText)")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     } else {
                         Text(receivedText)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1384,75 +1189,31 @@ public struct SettingsView: View {
                         .progressViewStyle(.linear)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(0.08))
-            )
         case .verifying(_, let stageDescription):
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
                 Text(stageDescription)
-                    .font(.system(size: 11.5))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(0.08))
-            )
         case .readyToInstall(let prepared):
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.green)
-                Text("v\(prepared.release.version) 已校验完成，可立即安装并重启")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.green.opacity(0.09))
-            )
+            Label("v\(prepared.release.version) 已校验完成，可立即安装并重启", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
         case .installing:
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
                 Text("正在安装并重启 DotSay…")
-                    .font(.system(size: 11.5))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.accentColor.opacity(0.08))
-            )
         case .failed(_, let message):
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-                Text(message)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.orange.opacity(0.08))
-            )
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(2)
         case .idle:
             EmptyView()
         }
@@ -1462,10 +1223,8 @@ public struct SettingsView: View {
     private func updatePrimaryActionButton(for release: AppReleaseInfo) -> some View {
         switch appUpdater.installState {
         case .readyToInstall:
-            Button {
+            Button("安装并重启应用") {
                 appUpdater.installAndRelaunch()
-            } label: {
-                Label("安装并重启应用", systemImage: "arrow.triangle.2.circlepath")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -1482,22 +1241,14 @@ public struct SettingsView: View {
                 .disabled(true)
         case .idle, .failed:
             if release.supportsInAppInstall {
-                Button {
+                Button(release.formattedAssetSize.map { "立即更新 (\($0))" } ?? "立即更新") {
                     onStartInAppUpdate(release)
-                } label: {
-                    if let size = release.formattedAssetSize {
-                        Label("立即更新 (\(size))", systemImage: "arrow.down.circle")
-                    } else {
-                        Label("立即更新", systemImage: "arrow.down.circle")
-                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             } else {
-                Button {
+                Button("前往下载") {
                     updateChecker.openDownloadOrReleasePage(for: release)
-                } label: {
-                    Label("前往下载", systemImage: "arrow.up.right.square")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -1523,16 +1274,16 @@ public struct SettingsView: View {
     private var updateStatusSubtitle: String {
         switch updateChecker.state {
         case .idle:
-            return "当前版本 \(AppMetadata.formattedVersion)，点击右侧按钮检查 GitHub Releases 最新版本。"
+            return "当前版本 \(AppMetadata.formattedVersion)"
         case .checking:
-            return "正在连接 GitHub Releases 查询最新版本…"
+            return "正在查询 GitHub Releases 最新版本…"
         case .upToDate(let checkedAt):
             let timeStr = Self.updateCheckTimeFormatter.string(from: checkedAt)
-            return "当前版本 \(AppMetadata.formattedVersion) · 上次检查 \(timeStr)"
+            return "上次检查 \(timeStr)"
         case .updateAvailable(let release):
             if let publishedAt = release.publishedAt {
                 let dateStr = Self.releaseDateFormatter.string(from: publishedAt)
-                return "当前 \(AppMetadata.formattedVersion) → 最新 v\(release.version) · 发布于 \(dateStr)"
+                return "当前 \(AppMetadata.formattedVersion) → 最新 v\(release.version) · \(dateStr)"
             }
             return "当前 \(AppMetadata.formattedVersion) → 最新 v\(release.version)"
         case .failed(let message):
@@ -1540,93 +1291,44 @@ public struct SettingsView: View {
         }
     }
 
-    private var aboutSupportCard: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("初次使用引导")
-                    .font(.system(size: 13))
-                Spacer()
+    private var aboutSupportAndLinksSection: some View {
+        Section("支持与链接") {
+            LabeledContent("初次使用引导") {
                 Button("打开引导…", action: onOpenOnboarding)
                     .controlSize(.small)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            Divider().padding(.leading, 16)
-            HStack {
-                Text("本地配置文件")
-                    .font(.system(size: 13))
-                Spacer()
+            LabeledContent("本地配置文件") {
                 Button("在访达中显示") {
                     NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
                 }
                 .controlSize(.small)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-        )
-    }
-
-    private var aboutLinksCard: some View {
-        VStack(spacing: 0) {
             aboutLinkRow(title: "GitHub 项目主页", value: AppMetadata.repositorySlug) {
                 NSWorkspace.shared.open(AppMetadata.repositoryURL)
             }
-            Divider().padding(.leading, 16)
-            aboutLinkRow(title: "全部发布版本与更新日志", value: "Releases") {
+            aboutLinkRow(title: "发布版本与更新日志", value: "Releases") {
                 NSWorkspace.shared.open(AppMetadata.releasesURL)
             }
-            Divider().padding(.leading, 16)
             aboutLinkRow(title: "问题反馈与建议", value: "Issues") {
                 NSWorkspace.shared.open(AppMetadata.issuesURL)
             }
-            Divider().padding(.leading, 16)
-            HStack {
-                Text("开源协议")
-                    .font(.system(size: 13))
-                Spacer()
-                Text("MIT License")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            LabeledContent("开源协议", value: "MIT License")
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-        )
     }
 
     private func aboutLinkRow(title: String, value: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(title)
-                    .font(.system(size: 13))
                     .foregroundStyle(.primary)
                 Spacer()
-                HStack(spacing: 4) {
-                    Text(value)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                }
+                Text(value)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1639,23 +1341,18 @@ public struct SettingsView: View {
         actionTitle: String,
         action: @escaping () -> Void
     ) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(granted ? Color.green : Color.orange)
-                        .frame(width: 8, height: 8)
-                    Text(title)
-                        .fontWeight(.medium)
-                }
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        LabeledContent {
+            if granted {
+                Label("已授权", systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.green)
+            } else {
+                Button(actionTitle, action: action)
+                    .controlSize(.small)
             }
-            Spacer()
-            Button(actionTitle, action: action)
-                .controlSize(.small)
-                .disabled(granted)
+        } label: {
+            Text(title)
+            Text(subtitle)
         }
     }
 
@@ -1681,16 +1378,5 @@ public struct SettingsView: View {
 private enum AVCaptureStatus {
     static var isNotDetermined: Bool {
         PermissionManager.microphoneStatusText == "未申请"
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func settingsFocusEffectDisabled() -> some View {
-        if #available(macOS 14.0, *) {
-            self.focusEffectDisabled()
-        } else {
-            self
-        }
     }
 }

@@ -2,103 +2,6 @@ import SwiftUI
 
 private let customModelTag = "__dotsay_custom_model__"
 
-// MARK: - Shared Catalog UI Helpers
-
-private struct SidebarGroupHeader: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
-    }
-}
-
-private struct VendorSidebarRow: View {
-    let title: String
-    let sfSymbol: String
-    let isSelected: Bool
-    let isRecommended: Bool
-    var customBadge: String? = nil
-    var badgeTint: Color = .accentColor
-    let action: () -> Void
-
-    var body: some View {
-        let badgeLabel = customBadge ?? (isRecommended ? "推荐" : nil)
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: sfSymbol)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 18)
-
-                Text(title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if let badgeLabel {
-                    Text(badgeLabel)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule()
-                                .fill(badgeTint.opacity(isSelected ? 0.18 : 0.11))
-                        )
-                        .fixedSize()
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7.5)
-            .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
-            )
-        }
-        .buttonStyle(.plain)
-        .compatibleFocusEffectDisabled()
-    }
-}
-
-private struct AdvancedToggleButton: View {
-    let isExpanded: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Text(isExpanded ? "收起高级设置" : "高级设置")
-                    .font(.system(size: 11.5, weight: .medium))
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-            }
-            .foregroundStyle(Color.secondary)
-        }
-        .buttonStyle(.plain)
-        .compatibleFocusEffectDisabled()
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func compatibleFocusEffectDisabled() -> some View {
-        if #available(macOS 14.0, *) {
-            self.focusEffectDisabled()
-        } else {
-            self
-        }
-    }
-}
-
 // MARK: - Unified Model Picker Row (Preset + Fetched + Inline Custom)
 
 private struct UnifiedModelPickerRow: View {
@@ -169,7 +72,7 @@ private struct UnifiedModelPickerRow: View {
 
             if !fetchStatus.isEmpty {
                 Text(fetchStatus)
-                    .font(.system(size: 10.5))
+                    .font(.caption)
                     .foregroundStyle(fetchStatus.hasPrefix("已拉取") ? .green : .orange)
                     .lineLimit(1)
             }
@@ -199,22 +102,23 @@ private final class ASREditorModel: ObservableObject {
     init(profile: ASRProfile, isNew: Bool, existingProfiles: [ASRProfile]) {
         self.originalID = profile.id
         self.existingProfiles = existingProfiles
-        if isNew {
-            self.draft = ProviderCatalog.defaultASRProfile(for: profile.vendor)
-            self.selectedVendor = profile.vendor
-            self.showAdvanced = profile.vendor == .custom
-            self.useCustomModelInput = profile.vendor == .custom
+        let initialVendor: ASRVendor = profile.vendor == .local ? .volcengine : profile.vendor
+        if isNew || profile.vendor == .local {
+            self.draft = ProviderCatalog.defaultASRProfile(for: initialVendor)
+            self.selectedVendor = initialVendor
+            self.showAdvanced = initialVendor == .custom
+            self.useCustomModelInput = initialVendor == .custom
         } else {
             self.draft = profile
-            self.selectedVendor = profile.vendor
-            self.showAdvanced = profile.vendor == .custom
-                || (profile.vendor == .volcengine && profile.doubaoAuthMode == .appAndAccessToken)
-            let meta = ProviderCatalog.meta(for: profile.vendor)
-            if profile.vendor == .volcengine {
+            self.selectedVendor = initialVendor
+            self.showAdvanced = initialVendor == .custom
+                || (initialVendor == .volcengine && profile.doubaoAuthMode == .appAndAccessToken)
+            let meta = ProviderCatalog.meta(for: initialVendor)
+            if initialVendor == .volcengine {
                 self.useCustomModelInput = !profile.doubaoResourceId.isEmpty
                     && !meta.recommendedModels.contains { $0.modelID == profile.doubaoResourceId }
             } else {
-                self.useCustomModelInput = profile.vendor == .custom
+                self.useCustomModelInput = initialVendor == .custom
                     || (!profile.model.isEmpty && !meta.recommendedModels.contains { $0.modelID == profile.model })
             }
         }
@@ -248,6 +152,7 @@ private final class ASREditorModel: ObservableObject {
         fetchedModels = []
         fetchStatus = ""
         testResult = ""
+        credentialReuseMessage = ""
 
         if let cached = vendorDrafts[vendor] {
             draft = cached
@@ -323,7 +228,6 @@ private final class ASREditorModel: ObservableObject {
 
 public struct ASRProfileEditorSheet: View {
     @StateObject private var editor: ASREditorModel
-    @ObservedObject private var localASR = LocalASRManager.shared
     var isNew: Bool
     var onSave: (ASRProfile) -> Void
     var onCancel: () -> Void
@@ -346,7 +250,7 @@ public struct ASRProfileEditorSheet: View {
 
         VStack(spacing: 0) {
             HStack {
-                Text(isNew ? "添加听写模型（语音转文字）" : "编辑听写模型")
+                Text(isNew ? "添加听写模型" : "编辑听写模型")
                     .font(.headline)
                 Spacer()
             }
@@ -354,290 +258,187 @@ public struct ASRProfileEditorSheet: View {
             .padding(.vertical, 12)
 
             Divider()
-            if !editor.credentialReuseMessage.isEmpty {
-                Text(editor.credentialReuseMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-            }
 
             HStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(ProviderCatalog.groupedASRVendors(), id: \.group.id) { section in
-                            SidebarGroupHeader(title: section.group.rawValue)
+                List(selection: Binding<ASRVendor?>(
+                    get: { editor.selectedVendor },
+                    set: { newValue in
+                        if let vendor = newValue {
+                            editor.selectVendor(vendor, isNew: isNew)
+                        }
+                    }
+                )) {
+                    ForEach(ProviderCatalog.groupedASRVendors(), id: \.group.id) { section in
+                        Section(section.group.rawValue) {
                             ForEach(section.items) { item in
-                                VendorSidebarRow(
-                                    title: item.shortBadge,
-                                    sfSymbol: item.sfSymbol,
-                                    isSelected: editor.selectedVendor == item.vendor,
-                                    isRecommended: item.isRecommended,
-                                    customBadge: item.vendor == .local ? "免 Key" : nil,
-                                    badgeTint: item.vendor == .local ? .green : .accentColor,
-                                    action: {
-                                        editor.selectVendor(item.vendor, isNew: isNew)
-                                    }
-                                )
+                                Label(item.shortBadge, systemImage: item.sfSymbol)
+                                    .tag(item.vendor)
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 10)
                 }
-                .frame(width: 184)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                .listStyle(.sidebar)
+                .frame(width: 176)
 
                 Divider()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Image(systemName: meta.sfSymbol)
-                                    .foregroundStyle(Color.accentColor)
-                                Text(meta.title)
-                                    .font(.title3.weight(.semibold))
+                Form {
+                    Section {
+                        if editor.selectedVendor == .custom {
+                            Picker("接入协议", selection: $editor.draft.kind) {
+                                Text("Whisper 兼容 (/audio/transcriptions)").tag(ASRProviderKind.openAIWhisper)
+                                Text("多模态音频 (Chat Audio)").tag(ASRProviderKind.bailianMultimodal)
                             }
-                            if !meta.hint.isEmpty {
-                                Text(meta.hint)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            TextField("Base URL", text: $editor.draft.baseURL, prompt: Text("https://..."))
                         }
 
-                        // Primary configuration card
-                        if editor.draft.kind == .localSenseVoice {
-                            localModelManagementCard
-                        } else {
-                            VStack(alignment: .leading, spacing: 12) {
-                            if editor.selectedVendor == .custom {
-                                labeledRow("接入协议") {
-                                    Picker("", selection: $editor.draft.kind) {
-                                        Text("Whisper 兼容 (/audio/transcriptions)").tag(ASRProviderKind.openAIWhisper)
-                                        Text("多模态音频 (Chat Audio)").tag(ASRProviderKind.bailianMultimodal)
+                        if editor.draft.kind == .doubaoStreaming {
+                            if editor.draft.doubaoAuthMode == .apiKey {
+                                SecureField("API Key", text: $editor.draft.doubaoApiKey, prompt: Text("粘贴火山引擎豆包语音 API Key"))
+                                    .id("asr-doubao-key-\(editor.selectedVendor.rawValue)")
+                            } else {
+                                TextField("App ID", text: $editor.draft.doubaoAppId, prompt: Text("如：1234567890"))
+                                    .id("asr-doubao-appid-\(editor.selectedVendor.rawValue)")
+                                SecureField("Access Token", text: $editor.draft.doubaoAccessToken, prompt: Text("旧版 32 位 Token"))
+                                    .id("asr-doubao-token-\(editor.selectedVendor.rawValue)")
+                            }
+
+                            LabeledContent("模型") {
+                                let doubaoOptions = meta.recommendedModels
+                                let selectedTag: String = {
+                                    if editor.useCustomModelInput {
+                                        return customModelTag
+                                    }
+                                    if doubaoOptions.contains(where: { $0.modelID == editor.draft.doubaoResourceId }) {
+                                        return editor.draft.doubaoResourceId
+                                    }
+                                    return editor.draft.doubaoResourceId.isEmpty
+                                        ? (doubaoOptions.first?.modelID ?? customModelTag)
+                                        : customModelTag
+                                }()
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Picker("", selection: Binding(
+                                        get: { selectedTag },
+                                        set: { editor.selectDoubaoResourceTag($0) }
+                                    )) {
+                                        ForEach(Array(doubaoOptions.enumerated()), id: \.element.id) { idx, opt in
+                                            let suffix = (idx == 0 && opt.badge != nil) ? "（推荐）" : ""
+                                            Text("\(opt.displayName)\(suffix)").tag(opt.modelID)
+                                        }
+                                        Divider()
+                                        Text("自定义 Resource ID…").tag(customModelTag)
                                     }
                                     .labelsHidden()
-                                }
-                                labeledRow("Base URL") {
-                                    TextField("https://...", text: $editor.draft.baseURL)
-                                        .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: .infinity)
+
+                                    if selectedTag == customModelTag {
+                                        TextField("输入自定义 Resource ID", text: $editor.draft.doubaoResourceId)
+                                            .textFieldStyle(.roundedBorder)
+                                    }
                                 }
                             }
+                        } else {
+                            SecureField("API Key", text: $editor.draft.apiKey, prompt: Text("粘贴 API Key"))
+                                .id("asr-http-key-\(editor.selectedVendor.rawValue)")
 
-                            if editor.draft.kind == .doubaoStreaming {
-                                if editor.draft.doubaoAuthMode == .apiKey {
-                                    labeledRow("API Key") {
-                                        SecureField("粘贴火山引擎豆包语音 API Key", text: $editor.draft.doubaoApiKey)
-                                            .textFieldStyle(.roundedBorder)
-                                            .id("asr-doubao-key-\(editor.selectedVendor.rawValue)")
+                            LabeledContent("模型") {
+                                if editor.draft.kind == .deepseekASR {
+                                    Picker("", selection: $editor.draft.model) {
+                                        Text("deepseek-asr（推荐）").tag("deepseek-asr")
                                     }
+                                    .labelsHidden()
+                                    .frame(maxWidth: .infinity)
                                 } else {
-                                    labeledRow("App ID") {
-                                        TextField("如：1234567890", text: $editor.draft.doubaoAppId)
-                                            .textFieldStyle(.roundedBorder)
-                                            .id("asr-doubao-appid-\(editor.selectedVendor.rawValue)")
-                                    }
-                                    labeledRow("Access Token") {
-                                        SecureField("旧版 32 位 Token", text: $editor.draft.doubaoAccessToken)
-                                            .textFieldStyle(.roundedBorder)
-                                            .id("asr-doubao-token-\(editor.selectedVendor.rawValue)")
-                                    }
-                                }
-                                labeledRow("模型") {
-                                    let doubaoOptions = meta.recommendedModels
-                                    let selectedTag: String = {
-                                        if editor.useCustomModelInput {
-                                            return customModelTag
-                                        }
-                                        if doubaoOptions.contains(where: { $0.modelID == editor.draft.doubaoResourceId }) {
-                                            return editor.draft.doubaoResourceId
-                                        }
-                                        return editor.draft.doubaoResourceId.isEmpty
-                                            ? (doubaoOptions.first?.modelID ?? customModelTag)
-                                            : customModelTag
-                                    }()
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Picker("", selection: Binding(
-                                            get: { selectedTag },
-                                            set: { editor.selectDoubaoResourceTag($0) }
-                                        )) {
-                                            ForEach(Array(doubaoOptions.enumerated()), id: \.element.id) { idx, opt in
-                                                let suffix = (idx == 0 && opt.badge != nil) ? "（推荐）" : ""
-                                                Text("\(opt.displayName)\(suffix)").tag(opt.modelID)
-                                            }
-                                            Divider()
-                                            Text("自定义 Resource ID…").tag(customModelTag)
-                                        }
-                                        .labelsHidden()
-                                        .frame(maxWidth: .infinity)
-
-                                        if selectedTag == customModelTag {
-                                            TextField("输入自定义 Resource ID（如 volc.seedasr.sauc.duration）", text: $editor.draft.doubaoResourceId)
-                                                .textFieldStyle(.roundedBorder)
-                                        }
-                                    }
-                                }
-                            } else {
-                                labeledRow("API Key") {
-                                    SecureField("粘贴 API Key", text: $editor.draft.apiKey)
-                                        .textFieldStyle(.roundedBorder)
-                                        .id("asr-http-key-\(editor.selectedVendor.rawValue)")
-                                }
-                                labeledRow("模型") {
-                                    if editor.draft.kind == .deepseekASR {
-                                        Picker("", selection: $editor.draft.model) {
-                                            Text("deepseek-asr（推荐）").tag("deepseek-asr")
-                                        }
-                                        .labelsHidden()
-                                        .frame(maxWidth: .infinity)
-                                    } else {
-                                        UnifiedModelPickerRow(
-                                            presetModels: meta.recommendedModels,
-                                            fetchedModels: editor.fetchedModels,
-                                            modelID: $editor.draft.model,
-                                            isCustomMode: editor.useCustomModelInput,
-                                            onSelectTag: { editor.selectModelTag($0) },
-                                            canFetch: !editor.draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                && !editor.draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                            isFetching: editor.isFetching,
-                                            fetchStatus: editor.fetchStatus,
-                                            onFetch: { editor.fetchModels() }
-                                        )
-                                    }
+                                    UnifiedModelPickerRow(
+                                        presetModels: meta.recommendedModels,
+                                        fetchedModels: editor.fetchedModels,
+                                        modelID: $editor.draft.model,
+                                        isCustomMode: editor.useCustomModelInput,
+                                        onSelectTag: { editor.selectModelTag($0) },
+                                        canFetch: !editor.draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            && !editor.draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                        isFetching: editor.isFetching,
+                                        fetchStatus: editor.fetchStatus,
+                                        onFetch: { editor.fetchModels() }
+                                    )
                                 }
                             }
-
-                            HStack(spacing: 10) {
-                                Button(editor.testing ? "测试中…" : "测试连接") {
-                                    runASRTest()
-                                }
-                                .disabled(editor.testing || !editor.draft.hasValidCredentials)
-                                .controlSize(.small)
-
-                                if !editor.testResult.isEmpty {
-                                    let isOK = editor.testResult.hasPrefix("成功")
-                                    HStack(spacing: 4) {
-                                        Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(isOK ? Color.green : Color.orange)
-                                        Text(editor.testResult)
-                                            .font(.caption)
-                                            .foregroundStyle(isOK ? .green : .orange)
-                                            .lineLimit(3)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    .help(editor.testResult)
-                                }
-
-                                Spacer()
-                                AdvancedToggleButton(isExpanded: editor.showAdvanced) {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        editor.showAdvanced.toggle()
-                                    }
-                                }
-                            }
-                            }
-                            .padding(14)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-                            )
                         }
 
-                        if editor.showAdvanced {
-                            VStack(alignment: .leading, spacing: 10) {
-                                labeledRow("显示名称") {
-                                    TextField(
-                                        editor.draft.kind == .localSenseVoice ? "如：SenseVoice Small（本地）" : "如：豆包流式 2.0",
-                                        text: $editor.draft.name
-                                    )
-                                    .textFieldStyle(.roundedBorder)
-                                }
-
-                                if editor.draft.kind == .localSenseVoice {
-                                    labeledRow("识别语言") {
-                                        Picker("", selection: $editor.draft.localLanguage) {
-                                            ForEach(LocalASRLanguage.allCases) { lang in
-                                                Text(lang.displayName).tag(lang.rawValue)
-                                            }
-                                        }
-                                        .labelsHidden()
-                                    }
-                                } else if editor.draft.kind == .doubaoStreaming {
-                                    labeledRow("鉴权模式") {
-                                        Picker("", selection: $editor.draft.doubaoAuthMode) {
-                                            ForEach(DoubaoAuthMode.allCases) { mode in
-                                                Text(mode.displayName).tag(mode)
-                                            }
-                                        }
-                                        .labelsHidden()
-                                    }
-                                    labeledRow("流式端点") {
-                                        Picker("", selection: $editor.draft.doubaoEndpoint) {
-                                            Text("双向异步流式（推荐）").tag("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
-                                            Text("标准流式").tag("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel")
-                                        }
-                                        .labelsHidden()
-                                    }
-                                } else {
-                                    if editor.selectedVendor != .custom {
-                                        labeledRow("Base URL") {
-                                            TextField("https://...", text: $editor.draft.baseURL)
-                                                .textFieldStyle(.roundedBorder)
-                                        }
-                                    }
-                                    labeledRow("超时时间") {
-                                        HStack(spacing: 8) {
-                                            Slider(value: $editor.draft.timeoutSeconds, in: 5...30, step: 1)
-                                            Text(String(format: "%.0fs", editor.draft.timeoutSeconds))
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                                .frame(width: 28, alignment: .trailing)
-                                        }
-                                    }
-                                }
+                        HStack(spacing: 10) {
+                            Button(editor.testing ? "测试中…" : "测试连接") {
+                                runASRTest()
                             }
-                            .padding(12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-                            )
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .disabled(editor.testing || !editor.draft.hasValidCredentials)
+                            .controlSize(.small)
+
+                            if !editor.testResult.isEmpty {
+                                let isOK = editor.testResult.hasPrefix("成功")
+                                HStack(spacing: 4) {
+                                    Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(isOK ? Color.green : Color.orange)
+                                    Text(editor.testResult)
+                                        .font(.caption)
+                                        .foregroundStyle(isOK ? .green : .orange)
+                                        .lineLimit(2)
+                                }
+                                .help(editor.testResult)
+                            }
+                            Spacer()
+                        }
+                    } header: {
+                        Text(meta.title)
+                    } footer: {
+                        let notes = [meta.hint, editor.credentialReuseMessage].filter { !$0.isEmpty }
+                        if !notes.isEmpty {
+                            Text(notes.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(16)
+
+                    Section {
+                        DisclosureGroup("高级设置", isExpanded: $editor.showAdvanced) {
+                            TextField("显示名称", text: $editor.draft.name, prompt: Text("如：豆包流式 2.0"))
+
+                            if editor.draft.kind == .doubaoStreaming {
+                                Picker("鉴权模式", selection: $editor.draft.doubaoAuthMode) {
+                                    ForEach(DoubaoAuthMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+                                Picker("流式端点", selection: $editor.draft.doubaoEndpoint) {
+                                    Text("双向异步流式（推荐）").tag("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
+                                    Text("标准流式").tag("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel")
+                                }
+                            } else {
+                                if editor.selectedVendor != .custom {
+                                    TextField("Base URL", text: $editor.draft.baseURL, prompt: Text("https://..."))
+                                }
+                                LabeledContent("超时时间") {
+                                    HStack(spacing: 8) {
+                                        Slider(value: $editor.draft.timeoutSeconds, in: 5...30, step: 1)
+                                        Text(String(format: "%.0fs", editor.draft.timeoutSeconds))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 28, alignment: .trailing)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                .formStyle(.grouped)
             }
 
             Divider()
 
             HStack {
-                HStack(spacing: 5) {
-                    if editor.draft.kind == .localSenseVoice {
-                        Circle()
-                            .fill(localASR.installState.isReady ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(localFooterStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Circle()
-                            .fill(editor.draft.hasValidCredentials ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(editor.draft.hasValidCredentials ? "凭据已填写" : "请填写 API 凭据后再保存")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                if !editor.draft.hasValidCredentials {
+                    Text("请填写 API 凭据")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("取消") { onCancel() }
@@ -648,8 +449,6 @@ public struct ASRProfileEditorSheet: View {
                     trimmed.name = trimmed.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.name.isEmpty {
                         switch trimmed.kind {
-                        case .localSenseVoice:
-                            trimmed.name = "SenseVoice Small（本地）"
                         case .doubaoStreaming:
                             trimmed.name = "豆包流式 2.0"
                         default:
@@ -662,189 +461,9 @@ public struct ASRProfileEditorSheet: View {
                 .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
         }
-        .frame(width: 670, height: 470)
-        .onAppear {
-            localASR.refreshInstallState()
-        }
-    }
-
-    private var localFooterStatusText: String {
-        switch localASR.installState {
-        case .ready:
-            return "本地模型已就绪，免 API 凭据"
-        case .downloading, .verifying:
-            return "正在准备本地模型…"
-        case .notInstalled, .failed:
-            return "请先下载本地模型，或加入队列后在设置中下载"
-        }
-    }
-
-    private var localModelManagementCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("SenseVoice Small (int8)")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Text("支持中/英/粤/日/韩自动识别与标点 · 下载约 168 MB（含 sherpa-onnx 推理引擎，仅保存在本机）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            switch localASR.installState {
-            case .notInstalled:
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 8, height: 8)
-                    Text("尚未下载到本地")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("下载模型（约 168 MB）") {
-                        localASR.startDownload()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-
-            case .downloading(let stage, let progress, let received, let total):
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(stage)
-                            .font(.caption.weight(.medium))
-                        Spacer()
-                        Text(formatByteProgress(received: received, total: total))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button("取消") {
-                            localASR.cancelDownload()
-                        }
-                        .controlSize(.small)
-                    }
-                    if let progress {
-                        ProgressView(value: progress)
-                            .progressViewStyle(.linear)
-                    } else {
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                    }
-                }
-
-            case .verifying(let stage):
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(stage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-
-            case .ready(let diskBytes):
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 8, height: 8)
-                        Text("已下载就绪（占用 \(ByteCountFormatter.string(fromByteCount: diskBytes, countStyle: .file))）")
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Button("删除本地文件") {
-                            editor.testResult = ""
-                            localASR.deleteInstalledFiles()
-                        }
-                        .controlSize(.small)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    HStack(spacing: 10) {
-                        Button(editor.testing ? "测试中…" : "测试识别") {
-                            runASRTest()
-                        }
-                        .disabled(editor.testing)
-                        .controlSize(.small)
-
-                        if !editor.testResult.isEmpty {
-                            let isOK = editor.testResult.hasPrefix("成功")
-                            HStack(spacing: 4) {
-                                Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isOK ? Color.green : Color.orange)
-                                Text(editor.testResult)
-                                    .font(.caption)
-                                    .foregroundStyle(isOK ? .green : .orange)
-                                    .lineLimit(3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .help(editor.testResult)
-                        }
-
-                        Spacer()
-                    }
-                }
-
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.orange)
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack {
-                        Spacer()
-                        Button("重试下载") {
-                            localASR.startDownload()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                }
-            }
-
-            HStack {
-                Spacer()
-                AdvancedToggleButton(isExpanded: editor.showAdvanced) {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        editor.showAdvanced.toggle()
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-        )
-    }
-
-    private func formatByteProgress(received: Int64, total: Int64?) -> String {
-        let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
-        if let total, total > 0 {
-            let sum = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-            return "\(got) / \(sum)"
-        }
-        return got
-    }
-
-    private func labeledRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(width: 78, alignment: .trailing)
-            content()
-        }
+        .frame(width: 660, height: 480)
     }
 
     private func runASRTest() {
@@ -1001,7 +620,7 @@ public struct LLMProfileEditorSheet: View {
 
         VStack(spacing: 0) {
             HStack {
-                Text(isNew ? "添加 AI 处理模型（纠错润色）" : "编辑 AI 处理模型")
+                Text(isNew ? "添加 AI 处理模型" : "编辑 AI 处理模型")
                     .font(.headline)
                 Spacer()
             }
@@ -1011,186 +630,131 @@ public struct LLMProfileEditorSheet: View {
             Divider()
 
             HStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(ProviderCatalog.groupedLLMVendors(), id: \.group.id) { section in
-                            SidebarGroupHeader(title: section.group.rawValue)
+                List(selection: Binding<LLMPreset?>(
+                    get: { editor.selectedPreset },
+                    set: { newValue in
+                        if let preset = newValue {
+                            editor.selectPreset(preset, isNew: isNew)
+                        }
+                    }
+                )) {
+                    ForEach(ProviderCatalog.groupedLLMVendors(), id: \.group.id) { section in
+                        Section(section.group.rawValue) {
                             ForEach(section.items) { item in
-                                VendorSidebarRow(
-                                    title: item.shortBadge,
-                                    sfSymbol: item.sfSymbol,
-                                    isSelected: editor.selectedPreset == item.preset,
-                                    isRecommended: item.isRecommended,
-                                    action: {
-                                        editor.selectPreset(item.preset, isNew: isNew)
-                                    }
-                                )
+                                Label(item.shortBadge, systemImage: item.sfSymbol)
+                                    .tag(item.preset)
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 10)
                 }
-                .frame(width: 184)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                .listStyle(.sidebar)
+                .frame(width: 176)
 
                 Divider()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Image(systemName: meta.sfSymbol)
-                                    .foregroundStyle(Color.accentColor)
-                                Text(meta.title)
-                                    .font(.title3.weight(.semibold))
-                            }
-                            if !meta.hint.isEmpty {
-                                Text(meta.hint)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                Form {
+                    Section {
+                        if editor.selectedPreset == .custom {
+                            TextField("Base URL", text: $editor.draft.baseURL, prompt: Text("https://.../v1"))
                         }
 
-                        // Unified 2-row primary card
-                        VStack(alignment: .leading, spacing: 12) {
-                            if editor.selectedPreset == .custom {
-                                labeledRow("Base URL") {
-                                    TextField("https://.../v1", text: $editor.draft.baseURL)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                            }
+                        SecureField("API Key", text: $editor.draft.apiKey, prompt: Text("粘贴 API Key"))
+                            .id("llm-key-\(editor.selectedPreset.rawValue)")
 
-                            labeledRow("API Key") {
-                                SecureField("粘贴 API Key", text: $editor.draft.apiKey)
-                                    .textFieldStyle(.roundedBorder)
-                                    .id("llm-key-\(editor.selectedPreset.rawValue)")
-                            }
-
-                            labeledRow("模型") {
-                                UnifiedModelPickerRow(
-                                    presetModels: meta.recommendedModels,
-                                    fetchedModels: editor.fetchedModels,
-                                    modelID: $editor.draft.model,
-                                    isCustomMode: editor.useCustomModelInput,
-                                    onSelectTag: { editor.selectModelTag($0) },
-                                    canFetch: !editor.draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                        && !editor.draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                    isFetching: editor.isFetching,
-                                    fetchStatus: editor.fetchStatus,
-                                    onFetch: { editor.fetchModels() }
-                                )
-                            }
-
-                            HStack(spacing: 10) {
-                                Button(editor.testing ? "测试中…" : "测试连接") {
-                                    runTest()
-                                }
-                                .disabled(editor.testing || !editor.draft.hasValidCredentials)
-                                .controlSize(.small)
-
-                                if !editor.testResult.isEmpty {
-                                    let isOK = editor.testResult.hasPrefix("成功")
-                                    HStack(spacing: 4) {
-                                        Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(isOK ? Color.green : Color.orange)
-                                        Text(editor.testResult)
-                                            .font(.caption)
-                                            .foregroundStyle(isOK ? .green : .orange)
-                                            .lineLimit(3)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    .help(editor.testResult)
-                                }
-
-                                Spacer()
-
-                                AdvancedToggleButton(isExpanded: editor.showAdvanced) {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        editor.showAdvanced.toggle()
-                                    }
-                                }
-                            }
+                        LabeledContent("模型") {
+                            UnifiedModelPickerRow(
+                                presetModels: meta.recommendedModels,
+                                fetchedModels: editor.fetchedModels,
+                                modelID: $editor.draft.model,
+                                isCustomMode: editor.useCustomModelInput,
+                                onSelectTag: { editor.selectModelTag($0) },
+                                canFetch: !editor.draft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    && !editor.draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                isFetching: editor.isFetching,
+                                fetchStatus: editor.fetchStatus,
+                                onFetch: { editor.fetchModels() }
+                            )
                         }
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
-                        )
 
-                        if editor.showAdvanced {
-                            VStack(alignment: .leading, spacing: 10) {
-                                labeledRow("显示名称") {
-                                    TextField("如：Qwen3.8-Flash", text: $editor.draft.name)
-                                        .textFieldStyle(.roundedBorder)
-                                }
-                                if editor.selectedPreset != .custom {
-                                    labeledRow("Base URL") {
-                                        TextField("https://.../v1", text: $editor.draft.baseURL)
-                                            .textFieldStyle(.roundedBorder)
-                                    }
-                                }
-                                labeledRow("思考策略") {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Picker("", selection: $editor.draft.thinkingMode) {
-                                            ForEach(LLMThinkingMode.allCases) { mode in
-                                                Text(mode.displayName).tag(mode)
-                                            }
-                                        }
-                                        .labelsHidden()
-
-                                        if editor.draft.thinkingMode == .auto {
-                                            let resolved = editor.draft.thinkingMode.resolvedStrategy(
-                                                preset: editor.selectedPreset,
-                                                model: editor.draft.model,
-                                                baseURL: editor.draft.baseURL
-                                            )
-                                            Text("当前自动适配：\(resolved.shortSummary)")
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                                labeledRow("超时时间") {
-                                    HStack(spacing: 8) {
-                                        Slider(value: $editor.draft.timeoutSeconds, in: 3...15, step: 1)
-                                        Text(String(format: "%.0fs", editor.draft.timeoutSeconds))
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 28, alignment: .trailing)
-                                    }
-                                }
+                        HStack(spacing: 10) {
+                            Button(editor.testing ? "测试中…" : "测试连接") {
+                                runTest()
                             }
-                            .padding(12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-                            )
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .disabled(editor.testing || !editor.draft.hasValidCredentials)
+                            .controlSize(.small)
+
+                            if !editor.testResult.isEmpty {
+                                let isOK = editor.testResult.hasPrefix("成功")
+                                HStack(spacing: 4) {
+                                    Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(isOK ? Color.green : Color.orange)
+                                    Text(editor.testResult)
+                                        .font(.caption)
+                                        .foregroundStyle(isOK ? .green : .orange)
+                                        .lineLimit(2)
+                                }
+                                .help(editor.testResult)
+                            }
+                            Spacer()
+                        }
+                    } header: {
+                        Text(meta.title)
+                    } footer: {
+                        if !meta.hint.isEmpty {
+                            Text(meta.hint)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(16)
+
+                    Section {
+                        DisclosureGroup("高级设置", isExpanded: $editor.showAdvanced) {
+                            TextField("显示名称", text: $editor.draft.name, prompt: Text("如：Qwen3.8-Flash"))
+
+                            if editor.selectedPreset != .custom {
+                                TextField("Base URL", text: $editor.draft.baseURL, prompt: Text("https://.../v1"))
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("思考策略", selection: $editor.draft.thinkingMode) {
+                                    ForEach(LLMThinkingMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+
+                                if editor.draft.thinkingMode == .auto {
+                                    let resolved = editor.draft.thinkingMode.resolvedStrategy(
+                                        preset: editor.selectedPreset,
+                                        model: editor.draft.model,
+                                        baseURL: editor.draft.baseURL
+                                    )
+                                    Text("当前自动适配：\(resolved.shortSummary)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            LabeledContent("超时时间") {
+                                HStack(spacing: 8) {
+                                    Slider(value: $editor.draft.timeoutSeconds, in: 3...15, step: 1)
+                                    Text(String(format: "%.0fs", editor.draft.timeoutSeconds))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 28, alignment: .trailing)
+                                }
+                            }
+                        }
+                    }
                 }
+                .formStyle(.grouped)
             }
 
             Divider()
 
             HStack {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(editor.draft.hasValidCredentials ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(editor.draft.hasValidCredentials ? "凭据已填写" : "请填写 API 凭据后再保存")
+                if !editor.draft.hasValidCredentials {
+                    Text("请填写 API 凭据")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1210,19 +774,9 @@ public struct LLMProfileEditorSheet: View {
                 .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
         }
-        .frame(width: 680, height: 500)
-    }
-
-    private func labeledRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .frame(width: 78, alignment: .trailing)
-            content()
-        }
+        .frame(width: 660, height: 480)
     }
 
     private func runTest() {
