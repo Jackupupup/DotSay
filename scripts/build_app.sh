@@ -32,9 +32,13 @@ fi
 
 echo "[1/4] Building $APP_NAME (release, $ARCH_LABEL)..."
 cd "$PROJECT_DIR"
-swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} 2> >(grep -v "search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found" >&2)
+# Stamp the active macOS SDK version in LC_BUILD_VERSION so macOS 26/27 enables native Liquid Glass
+# while keeping minos 13.0 compatibility for older macOS releases.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+LINKER_PLATFORM_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$SDK_VERSION")
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} "${LINKER_PLATFORM_FLAGS[@]}" 2> >(grep -v "search path '/Library/Developer/CommandLineTools/Developer/Library/Frameworks' not found" >&2)
 
-BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
+BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} "${LINKER_PLATFORM_FLAGS[@]}" --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "Error: compiled binary not found at $BIN_PATH" >&2

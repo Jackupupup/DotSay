@@ -287,10 +287,13 @@ public struct OnboardingView: View {
                     Label("全部权限已就绪，点击「下一步」配置听写模型。", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text("窗口会自动保持置顶，在系统设置中开启开关后状态会实时更新。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -406,12 +409,13 @@ public struct OnboardingView: View {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $vm.practiceText)
                     .font(.body)
+                    .scrollContentBackground(.hidden)
                     .padding(6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
                     )
 
                 if vm.practiceText.isEmpty {

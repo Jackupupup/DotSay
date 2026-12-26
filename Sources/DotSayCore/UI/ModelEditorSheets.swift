@@ -395,6 +395,8 @@ public struct ASRProfileEditorSheet: View {
                             Text(notes.joined(separator: " · "))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 
@@ -705,6 +707,8 @@ public struct LLMProfileEditorSheet: View {
                             Text(meta.hint)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 

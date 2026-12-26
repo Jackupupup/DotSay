@@ -186,6 +186,7 @@ private struct PermissionRecoveryView: View {
                         Label("全部权限已恢复，快捷键与语音输入已就绪。", systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(.green)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "info.circle")
@@ -197,6 +198,7 @@ private struct PermissionRecoveryView: View {
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }

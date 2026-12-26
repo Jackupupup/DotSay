@@ -142,6 +142,9 @@ public final class SettingsWindowController: NSObject, NSToolbarDelegate {
         )
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
+        // Settings panes are sized to their content and use the standard macOS preference toolbar.
+        // Keeping the window non-resizable avoids a pane-dependent layout becoming awkward at
+        // arbitrary sizes, and matches the behavior people expect from macOS settings windows.
         window.styleMask = [.titled, .closable]
         window.toolbarStyle = .preference
 
@@ -153,7 +156,7 @@ public final class SettingsWindowController: NSObject, NSToolbarDelegate {
         window.toolbar = toolbar
 
         syncWindowChrome(for: tabRouter.selectedTab, window: window)
-        window.setContentSize(NSSize(width: 660, height: 520))
+        window.setContentSize(NSSize(width: 760, height: 600))
         window.isReleasedWhenClosed = false
         window.center()
 

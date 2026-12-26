@@ -320,23 +320,16 @@ private struct UpdateWindowView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
 
-            ScrollView {
-                Text(notes.isEmpty ? "包含性能改进与问题修复。" : notes)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            GroupBox {
+                ScrollView {
+                    Text(notes.isEmpty ? "包含性能改进与问题修复。" : notes)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color(nsColor: .textBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-            )
         }
     }
 

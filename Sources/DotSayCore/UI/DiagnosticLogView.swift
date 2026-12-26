@@ -29,6 +29,11 @@ public struct DiagnosticLogView: View {
 
                 Spacer()
 
+                Text("\(log.events.count) 条")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+
                 Button("清空") { log.clear() }
                     .controlSize(.small)
                     .disabled(log.events.isEmpty)

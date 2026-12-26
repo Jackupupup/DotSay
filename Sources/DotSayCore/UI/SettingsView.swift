@@ -15,6 +15,12 @@ private struct LLMEditRequest: Identifiable {
     let isNew: Bool
 }
 
+private struct PendingModelDelete: Identifiable {
+    let id: UUID
+    let name: String
+    let isASR: Bool
+}
+
 @MainActor
 private final class SettingsViewModel: ObservableObject {
     @Published var micGranted = PermissionManager.microphoneGranted
@@ -23,6 +29,9 @@ private final class SettingsViewModel: ObservableObject {
     @Published var tapMode: GlobalInputMonitor.TapMode = .stopped
     @Published var editingASR: ASREditRequest?
     @Published var editingLLM: LLMEditRequest?
+    @Published var pendingDelete: PendingModelDelete?
+    @Published var selectedASRID: UUID?
+    @Published var selectedLLMID: UUID?
     @Published var inputDevices: [AudioInputDevice] = []
     @Published var draggingASRID: UUID?
     @Published var draggingLLMID: UUID?
@@ -83,6 +92,124 @@ private struct ModelReorderDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         clearDragging()
         return true
+    }
+}
+
+private struct NativeSearchField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: NativeSearchField
+
+        init(_ parent: NativeSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = placeholder
+        field.delegate = context.coordinator
+        field.sendsSearchStringImmediately = true
+        field.focusRingType = .default
+        field.bezelStyle = .roundedBezel
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+    }
+}
+
+private struct AddRemoveSegmentedControl: NSViewRepresentable {
+    var canRemove: Bool
+    var addHelp: String
+    var removeHelp: String
+    var onAdd: () -> Void
+    var onRemove: () -> Void
+
+    final class Coordinator: NSObject {
+        var onAdd: () -> Void
+        var onRemove: () -> Void
+
+        init(onAdd: @escaping () -> Void, onRemove: @escaping () -> Void) {
+            self.onAdd = onAdd
+            self.onRemove = onRemove
+        }
+
+        @objc func handleClick(_ sender: NSSegmentedControl) {
+            switch sender.selectedSegment {
+            case 0:
+                onAdd()
+            case 1:
+                onRemove()
+            default:
+                break
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onAdd: onAdd, onRemove: onRemove)
+    }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let plusImage = NSImage(systemSymbolName: "plus", accessibilityDescription: addHelp) ?? NSImage()
+        let minusImage = NSImage(systemSymbolName: "minus", accessibilityDescription: removeHelp) ?? NSImage()
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        let control = NSSegmentedControl(
+            images: [
+                plusImage.withSymbolConfiguration(config) ?? plusImage,
+                minusImage.withSymbolConfiguration(config) ?? minusImage
+            ],
+            trackingMode: .momentary,
+            target: context.coordinator,
+            action: #selector(Coordinator.handleClick(_:))
+        )
+        control.controlSize = .small
+        control.segmentStyle = .automatic
+        control.setWidth(26, forSegment: 0)
+        control.setWidth(26, forSegment: 1)
+        control.setToolTip(addHelp, forSegment: 0)
+        control.setToolTip(removeHelp, forSegment: 1)
+        control.setEnabled(canRemove, forSegment: 1)
+        return control
+    }
+
+    func updateNSView(_ nsView: NSSegmentedControl, context: Context) {
+        context.coordinator.onAdd = onAdd
+        context.coordinator.onRemove = onRemove
+        nsView.setEnabled(canRemove, forSegment: 1)
+        nsView.setToolTip(addHelp, forSegment: 0)
+        nsView.setToolTip(removeHelp, forSegment: 1)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func hideScrollContentBackgroundIfAvailable() -> some View {
+        if #available(macOS 13.0, *) {
+            self.scrollContentBackground(.hidden)
+        } else {
+            self
+        }
     }
 }
 
@@ -153,9 +280,10 @@ public struct SettingsView: View {
                 aboutTab
             }
         }
-        .frame(width: 660, height: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             refreshPermissions()
+            syncSelections()
         }
         .onReceive(permissionRefreshTimer) { _ in
             refreshPermissions()
@@ -175,6 +303,7 @@ public struct SettingsView: View {
                             cfg.asrProfiles.append(saved)
                         }
                     }
+                    vm.selectedASRID = saved.id
                     vm.editingASR = nil
                 },
                 onCancel: { vm.editingASR = nil },
@@ -197,20 +326,73 @@ public struct SettingsView: View {
                             cfg.llmPipeline.profiles.append(saved)
                         }
                     }
+                    vm.selectedLLMID = saved.id
                     vm.editingLLM = nil
                 },
                 onCancel: { vm.editingLLM = nil }
             )
         }
+        .alert(
+            vm.pendingDelete.map { "删除「\($0.name)」？" } ?? "删除模型？",
+            isPresented: Binding(
+                get: { vm.pendingDelete != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        vm.pendingDelete = nil
+                    }
+                }
+            ),
+            presenting: vm.pendingDelete
+        ) { target in
+            Button("取消", role: .cancel) {
+                vm.pendingDelete = nil
+            }
+            Button("删除", role: .destructive) {
+                if target.isASR {
+                    deleteASR(id: target.id)
+                } else {
+                    deleteLLM(id: target.id)
+                }
+                vm.pendingDelete = nil
+            }
+        } message: { _ in
+            Text("此操作将移除该模型的配置与已保存的 API 凭据，且无法撤销。")
+        }
     }
 
-    // MARK: - Home Tab: Priority-ordered Models
+    private func sectionFooter(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func syncSelections() {
+        let asr = visibleASRProfiles
+        if let selected = vm.selectedASRID, !asr.contains(where: { $0.id == selected }) {
+            vm.selectedASRID = asr.first?.id
+        } else if vm.selectedASRID == nil {
+            vm.selectedASRID = asr.first?.id
+        }
+
+        let llm = store.config.llmPipeline.profiles
+        if let selected = vm.selectedLLMID, !llm.contains(where: { $0.id == selected }) {
+            vm.selectedLLMID = llm.first?.id
+        } else if vm.selectedLLMID == nil {
+            vm.selectedLLMID = llm.first?.id
+        }
+    }
+
+    // MARK: - Models Tab
 
     private var modelsTab: some View {
         Form {
             asrSection
-            llmSection
-            polishSection
+            aiProcessingSection
+            if store.config.llmPipeline.enabled {
+                llmModelsSection
+            }
         }
         .formStyle(.grouped)
     }
@@ -222,22 +404,24 @@ public struct SettingsView: View {
     private var asrSection: some View {
         let profiles = visibleASRProfiles
         let isReorderable = profiles.count > 1
+        let selectedProfile = profiles.first(where: { $0.id == vm.selectedASRID })
 
         return Section {
             if profiles.isEmpty {
-                Text("尚未添加听写模型，点击右上角「添加」开始配置。")
+                Text("尚未添加听写模型，点击下方「+」添加。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(profiles) { profile in
+                    let isSelected = vm.selectedASRID == profile.id
                     let row = modelRow(
-                        vendorBadge: profile.vendor.shortBadge,
                         name: profile.name,
-                        subtitle: profile.summarySubtitle,
+                        subtitle: conciseASRSubtitle(profile),
                         enabled: profile.enabled,
                         ready: profile.hasValidCredentials,
-                        isReorderable: isReorderable,
+                        isSelected: isSelected,
                         isDragging: vm.draggingASRID == profile.id,
+                        onSelect: { vm.selectedASRID = profile.id },
                         onToggle: { isOn in
                             store.update { cfg in
                                 if let idx = cfg.asrProfiles.firstIndex(where: { $0.id == profile.id }) {
@@ -246,14 +430,32 @@ public struct SettingsView: View {
                             }
                         },
                         onEdit: {
+                            vm.selectedASRID = profile.id
                             vm.editingASR = ASREditRequest(profile: profile, isNew: false)
-                        },
-                        onDelete: {
-                            store.update { cfg in
-                                cfg.asrProfiles.removeAll { $0.id == profile.id }
-                            }
                         }
                     )
+                    .contextMenu {
+                        modelContextMenu(
+                            enabled: profile.enabled,
+                            canMoveUp: isReorderable && profiles.first?.id != profile.id,
+                            canMoveDown: isReorderable && profiles.last?.id != profile.id,
+                            onEdit: {
+                                vm.selectedASRID = profile.id
+                                vm.editingASR = ASREditRequest(profile: profile, isNew: false)
+                            },
+                            onToggleEnabled: {
+                                store.update { cfg in
+                                    if let idx = cfg.asrProfiles.firstIndex(where: { $0.id == profile.id }) {
+                                        cfg.asrProfiles[idx].enabled.toggle()
+                                    }
+                                }
+                            },
+                            onMoveUp: { moveASR(id: profile.id, offset: -1) },
+                            onMoveDown: { moveASR(id: profile.id, offset: 1) },
+                            onDelete: { vm.pendingDelete = PendingModelDelete(id: profile.id, name: profile.name, isASR: true) }
+                        )
+                    }
+
                     if isReorderable {
                         row
                             .onDrag {
@@ -289,168 +491,69 @@ public struct SettingsView: View {
                     }
                 }
             }
-        } header: {
-            HStack {
-                Text("听写模型")
-                Spacer()
-                Button {
+
+            listActionBar(
+                canRemove: selectedProfile != nil,
+                canEdit: selectedProfile != nil,
+                addHelp: "添加听写模型",
+                removeHelp: "移除所选听写模型",
+                onAdd: {
                     vm.editingASR = ASREditRequest(profile: .doubaoDefault(), isNew: true)
-                } label: {
-                    Label("添加", systemImage: "plus")
-                }
-                .controlSize(.small)
-            }
-        } footer: {
-            Text(profiles.count > 1 ? "按顺序调用，拖动可调整优先级，失败自动顺延。" : "将语音转为文字，至少启用一个有效模型。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var llmSectionSubtitle: String {
-        if !store.config.llmPipeline.enabled {
-            return "已关闭，当前直接输出原始听写文本。"
-        }
-        if store.config.llmPipeline.profiles.count > 1 {
-            return "按顺序调用，失败自动保留原文。"
-        }
-        return "用于纠错与润色，失败自动保留原文。"
-    }
-
-    private var llmSection: some View {
-        let isAIActive = store.config.llmPipeline.enabled
-        let profiles = store.config.llmPipeline.profiles
-        let isReorderable = profiles.count > 1
-
-        return Section {
-            Group {
-                if profiles.isEmpty {
-                    Text("尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(profiles) { profile in
-                        let row = modelRow(
-                            vendorBadge: profile.preset.shortBadge,
-                            name: profile.name,
-                            subtitle: profile.summarySubtitle,
-                            enabled: profile.enabled,
-                            ready: profile.hasValidCredentials,
-                            isReorderable: isReorderable,
-                            isDragging: vm.draggingLLMID == profile.id,
-                            onToggle: { isOn in
-                                store.update { cfg in
-                                    if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
-                                        cfg.llmPipeline.profiles[idx].enabled = isOn
-                                    }
-                                }
-                            },
-                            onEdit: {
-                                vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
-                            },
-                            onDelete: {
-                                store.update { cfg in
-                                    cfg.llmPipeline.profiles.removeAll { $0.id == profile.id }
-                                }
-                            }
-                        )
-                        if isReorderable {
-                            row
-                                .onDrag {
-                                    vm.draggingLLMID = profile.id
-                                    return NSItemProvider(object: profile.id.uuidString as NSString)
-                                }
-                                .onDrop(
-                                    of: [.text],
-                                    delegate: ModelReorderDropDelegate(
-                                        targetID: profile.id,
-                                        getDraggingID: { vm.draggingLLMID },
-                                        clearDragging: { vm.clearDragging() },
-                                        move: { fromID, toID in
-                                            store.update { cfg in
-                                                guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
-                                                      let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
-                                                      fromIndex != toIndex else { return }
-                                                cfg.llmPipeline.profiles.move(
-                                                    fromOffsets: IndexSet(integer: fromIndex),
-                                                    toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
-                                                )
-                                            }
-                                        }
-                                    )
-                                )
-                        } else {
-                            row
-                        }
+                },
+                onRemove: {
+                    if let selectedProfile {
+                        vm.pendingDelete = PendingModelDelete(id: selectedProfile.id, name: selectedProfile.name, isASR: true)
                     }
-                    .onHover { hovering in
-                        if hovering && NSEvent.pressedMouseButtons == 0 {
-                            vm.clearDragging()
-                        }
+                },
+                onEdit: {
+                    if let selectedProfile {
+                        vm.editingASR = ASREditRequest(profile: selectedProfile, isNew: false)
                     }
                 }
-            }
-            .opacity(isAIActive ? 1.0 : 0.55)
+            )
         } header: {
-            HStack {
-                Text("AI 处理")
-                Spacer()
-                Button {
-                    vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
-                } label: {
-                    Label("添加", systemImage: "plus")
-                }
-                .controlSize(.small)
-
-                Toggle("", isOn: binding(\.llmPipeline.enabled))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .help("开启或关闭 AI 后处理")
-            }
+            Text("听写模型")
         } footer: {
-            Text(llmSectionSubtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            sectionFooter(
+                profiles.count > 1
+                    ? "按从上到下的顺序调用，拖动或右键可调整优先级，失败时自动顺延。"
+                    : "将语音转为文字；双击列表行或点击「编辑…」修改配置。"
+            )
         }
     }
 
-    private var hotwordTextBinding: Binding<String> {
-        Binding(
-            get: { store.config.llmPipeline.hotwords.text },
-            set: { value in
-                store.update { cfg in
-                    let table = HotwordTable(text: value)
-                    cfg.hotwords = table
-                    cfg.llmPipeline.hotwords = table
-                    cfg.llmPipeline.hotwordsMigrationCompleted = true
-                }
-            }
-        )
-    }
-
-    private var polishSection: some View {
+    private var aiProcessingSection: some View {
         let isAIActive = store.config.llmPipeline.enabled
+        let savedCount = store.config.llmPipeline.profiles.count
 
         return Section {
-            Group {
-                LabeledContent("整理风格") {
-                    Picker("", selection: Binding(
-                        get: { store.config.llmPipeline.polishPreset },
-                        set: { value in
-                            store.update { cfg in
-                                cfg.polishPreset = value
-                                cfg.llmPipeline.polishPreset = value
+            Toggle("启用 AI 后处理", isOn: binding(\.llmPipeline.enabled))
+                .toggleStyle(.switch)
+
+            if isAIActive {
+                VStack(alignment: .leading, spacing: 6) {
+                    LabeledContent("整理风格") {
+                        Picker("", selection: Binding(
+                            get: { store.config.llmPipeline.polishPreset },
+                            set: { value in
+                                store.update { cfg in
+                                    cfg.polishPreset = value
+                                    cfg.llmPipeline.polishPreset = value
+                                }
+                            }
+                        )) {
+                            ForEach(PolishPreset.allCases) { preset in
+                                Text(preset.displayName).tag(preset)
                             }
                         }
-                    )) {
-                        ForEach(PolishPreset.allCases) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 320)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 320)
+
+                    Text(explanation(for: store.config.llmPipeline.polishPreset))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 if store.config.llmPipeline.polishPreset == .custom {
@@ -475,52 +578,206 @@ public struct SettingsView: View {
                         ZStack(alignment: .topLeading) {
                             TextEditor(text: binding(\.llmPipeline.systemPrompt))
                                 .font(.callout)
+                                .hideScrollContentBackgroundIfAvailable()
                                 .frame(height: 84)
-                                .padding(2)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                                .padding(4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color(nsColor: .textBackgroundColor))
+                                )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
                                 )
 
                             if store.config.llmPipeline.systemPrompt.isEmpty {
                                 Text("留空则仅运行底层纠错；填写后将叠加自定义风格。")
                                     .font(.callout)
                                     .foregroundStyle(.tertiary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 8)
                                     .allowsHitTesting(false)
                             }
                         }
                     }
                 }
 
-                DisclosureGroup("专有词纠正（\(store.config.llmPipeline.hotwords.entries.count) 条）", isExpanded: $vm.isHotwordsExpanded) {
+                DisclosureGroup(isExpanded: $vm.isHotwordsExpanded) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("每行一条：正词 | 别名1 | 别名2")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextEditor(text: hotwordTextBinding)
                             .font(.system(.caption, design: .monospaced))
-                            .frame(height: 72)
-                            .padding(2)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                            .hideScrollContentBackgroundIfAvailable()
+                            .frame(height: 76)
+                            .padding(4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(nsColor: .textBackgroundColor))
+                            )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
                             )
                     }
                     .padding(.top, 4)
+                } label: {
+                    HStack {
+                        Text("专有词纠正")
+                        Spacer()
+                        Text("\(store.config.llmPipeline.hotwords.entries.count) 条")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .opacity(isAIActive ? 1.0 : 0.55)
         } header: {
-            Text("整理风格与专有词")
+            Text("AI 处理")
         } footer: {
-            Text(explanation(for: store.config.llmPipeline.polishPreset))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !isAIActive {
+                sectionFooter(
+                    savedCount > 0
+                        ? "关闭时直接输出原始听写文本；已保留 \(savedCount) 个 AI 模型配置。"
+                        : "关闭时直接输出原始听写文本。"
+                )
+            }
         }
+    }
+
+    private var llmModelsSection: some View {
+        let profiles = store.config.llmPipeline.profiles
+        let isReorderable = profiles.count > 1
+        let selectedProfile = profiles.first(where: { $0.id == vm.selectedLLMID })
+
+        return Section {
+            if profiles.isEmpty {
+                Text("尚未添加 AI 处理模型，当前将直接输出原始听写文本。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(profiles) { profile in
+                    let isSelected = vm.selectedLLMID == profile.id
+                    let row = modelRow(
+                        name: profile.name,
+                        subtitle: conciseLLMSubtitle(profile),
+                        enabled: profile.enabled,
+                        ready: profile.hasValidCredentials,
+                        isSelected: isSelected,
+                        isDragging: vm.draggingLLMID == profile.id,
+                        onSelect: { vm.selectedLLMID = profile.id },
+                        onToggle: { isOn in
+                            store.update { cfg in
+                                if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
+                                    cfg.llmPipeline.profiles[idx].enabled = isOn
+                                }
+                            }
+                        },
+                        onEdit: {
+                            vm.selectedLLMID = profile.id
+                            vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
+                        }
+                    )
+                    .contextMenu {
+                        modelContextMenu(
+                            enabled: profile.enabled,
+                            canMoveUp: isReorderable && profiles.first?.id != profile.id,
+                            canMoveDown: isReorderable && profiles.last?.id != profile.id,
+                            onEdit: {
+                                vm.selectedLLMID = profile.id
+                                vm.editingLLM = LLMEditRequest(profile: profile, isNew: false)
+                            },
+                            onToggleEnabled: {
+                                store.update { cfg in
+                                    if let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == profile.id }) {
+                                        cfg.llmPipeline.profiles[idx].enabled.toggle()
+                                    }
+                                }
+                            },
+                            onMoveUp: { moveLLM(id: profile.id, offset: -1) },
+                            onMoveDown: { moveLLM(id: profile.id, offset: 1) },
+                            onDelete: { vm.pendingDelete = PendingModelDelete(id: profile.id, name: profile.name, isASR: false) }
+                        )
+                    }
+
+                    if isReorderable {
+                        row
+                            .onDrag {
+                                vm.draggingLLMID = profile.id
+                                return NSItemProvider(object: profile.id.uuidString as NSString)
+                            }
+                            .onDrop(
+                                of: [.text],
+                                delegate: ModelReorderDropDelegate(
+                                    targetID: profile.id,
+                                    getDraggingID: { vm.draggingLLMID },
+                                    clearDragging: { vm.clearDragging() },
+                                    move: { fromID, toID in
+                                        store.update { cfg in
+                                            guard let fromIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == fromID }),
+                                                  let toIndex = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == toID }),
+                                                  fromIndex != toIndex else { return }
+                                            cfg.llmPipeline.profiles.move(
+                                                fromOffsets: IndexSet(integer: fromIndex),
+                                                toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+                                            )
+                                        }
+                                    }
+                                )
+                            )
+                    } else {
+                        row
+                    }
+                }
+                .onHover { hovering in
+                    if hovering && NSEvent.pressedMouseButtons == 0 {
+                        vm.clearDragging()
+                    }
+                }
+            }
+
+            listActionBar(
+                canRemove: selectedProfile != nil,
+                canEdit: selectedProfile != nil,
+                addHelp: "添加 AI 处理模型",
+                removeHelp: "移除所选 AI 处理模型",
+                onAdd: {
+                    vm.editingLLM = LLMEditRequest(profile: .bailianDefault(), isNew: true)
+                },
+                onRemove: {
+                    if let selectedProfile {
+                        vm.pendingDelete = PendingModelDelete(id: selectedProfile.id, name: selectedProfile.name, isASR: false)
+                    }
+                },
+                onEdit: {
+                    if let selectedProfile {
+                        vm.editingLLM = LLMEditRequest(profile: selectedProfile, isNew: false)
+                    }
+                }
+            )
+        } header: {
+            Text("AI 处理模型")
+        } footer: {
+            sectionFooter(
+                profiles.count > 1
+                    ? "按从上到下的顺序调用，拖动或右键可调整优先级，失败时自动保留原文。"
+                    : "用于纠错与润色；双击列表行或点击「编辑…」修改配置。"
+            )
+        }
+    }
+
+    private var hotwordTextBinding: Binding<String> {
+        Binding(
+            get: { store.config.llmPipeline.hotwords.text },
+            set: { value in
+                store.update { cfg in
+                    let table = HotwordTable(text: value)
+                    cfg.hotwords = table
+                    cfg.llmPipeline.hotwords = table
+                    cfg.llmPipeline.hotwordsMigrationCompleted = true
+                }
+            }
+        )
     }
 
     private func explanation(for preset: PolishPreset) -> String {
@@ -528,40 +785,52 @@ public struct SettingsView: View {
         case .light: return "只修正错字、标点和明显口吃，尽量保留原话。"
         case .clean: return "去掉口水词和自我改口，让日常听写更顺畅。"
         case .structured: return "适合长段口述，会按主题分段并整理明确要点。"
-        case .custom: return "按上方填写的自定义提示词处理；留空保留原话。"
+        case .custom: return "按下方填写的自定义提示词处理；留空则仅做基础纠错。"
         }
     }
 
+    private func conciseASRSubtitle(_ profile: ASRProfile) -> String {
+        let vendor = profile.vendor.shortBadge
+        if profile.kind == .doubaoStreaming {
+            return "\(vendor) · 流式语音识别"
+        }
+        let raw = profile.summarySubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return vendor }
+        let normalizedName = profile.name.lowercased().replacingOccurrences(of: " ", with: "")
+        let normalizedRaw = raw.lowercased().replacingOccurrences(of: " ", with: "")
+        if normalizedName.contains(normalizedRaw) {
+            return vendor
+        }
+        if raw.localizedCaseInsensitiveContains(vendor) {
+            return raw
+        }
+        return "\(vendor) · \(raw)"
+    }
+
+    private func conciseLLMSubtitle(_ profile: LLMProfile) -> String {
+        let vendor = profile.preset.shortBadge
+        let model = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { return "\(vendor) · 未填模型" }
+        let normalizedName = profile.name.lowercased().replacingOccurrences(of: " ", with: "")
+        let normalizedModel = model.lowercased().replacingOccurrences(of: " ", with: "")
+        if normalizedName.contains(normalizedModel) {
+            return vendor
+        }
+        return "\(vendor) · \(model)"
+    }
+
     private func modelRow(
-        vendorBadge: String,
         name: String,
         subtitle: String,
         enabled: Bool,
         ready: Bool,
-        isReorderable: Bool,
+        isSelected: Bool,
         isDragging: Bool,
+        onSelect: @escaping () -> Void,
         onToggle: @escaping (Bool) -> Void,
-        onEdit: @escaping () -> Void,
-        onDelete: @escaping () -> Void
+        onEdit: @escaping () -> Void
     ) -> some View {
-        let detailText: String = {
-            if subtitle.hasPrefix("百炼") && vendorBadge == "阿里云百炼" {
-                return subtitle
-            }
-            if subtitle.localizedCaseInsensitiveContains(vendorBadge) {
-                return subtitle
-            }
-            return "\(vendorBadge) · \(subtitle)"
-        }()
-
-        return HStack(spacing: 10) {
-            if isReorderable {
-                Image(systemName: "line.3.horizontal")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.tertiary)
-                    .help("拖动调整顺序")
-            }
-
+        HStack(spacing: 10) {
             Toggle("", isOn: Binding(get: { enabled }, set: onToggle))
                 .labelsHidden()
                 .toggleStyle(.checkbox)
@@ -578,27 +847,126 @@ public struct SettingsView: View {
                             .foregroundStyle(.orange)
                     }
                 }
-                Text(detailText)
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            Spacer()
-
-            Button("编辑", action: onEdit)
-                .controlSize(.small)
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("删除")
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
         .opacity(isDragging ? 0.35 : 1.0)
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            onSelect()
+            onEdit()
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .listRowInsets(EdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6))
+    }
+
+    private func listActionBar(
+        canRemove: Bool,
+        canEdit: Bool,
+        addHelp: String,
+        removeHelp: String,
+        onAdd: @escaping () -> Void,
+        onRemove: @escaping () -> Void,
+        onEdit: @escaping () -> Void
+    ) -> some View {
+        HStack {
+            AddRemoveSegmentedControl(
+                canRemove: canRemove,
+                addHelp: addHelp,
+                removeHelp: removeHelp,
+                onAdd: onAdd,
+                onRemove: onRemove
+            )
+            .fixedSize()
+
+            Spacer()
+
+            Button("编辑…", action: onEdit)
+                .controlSize(.small)
+                .disabled(!canEdit)
+        }
+        .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+    }
+
+    @ViewBuilder
+    private func modelContextMenu(
+        enabled: Bool,
+        canMoveUp: Bool,
+        canMoveDown: Bool,
+        onEdit: @escaping () -> Void,
+        onToggleEnabled: @escaping () -> Void,
+        onMoveUp: @escaping () -> Void,
+        onMoveDown: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) -> some View {
+        Button("编辑…", action: onEdit)
+        Button(enabled ? "停用" : "启用", action: onToggleEnabled)
+        if canMoveUp || canMoveDown {
+            Divider()
+            Button("上移", action: onMoveUp)
+                .disabled(!canMoveUp)
+            Button("下移", action: onMoveDown)
+                .disabled(!canMoveDown)
+        }
+        Divider()
+        Button("删除", role: .destructive, action: onDelete)
+    }
+
+    private func deleteASR(id: UUID) {
+        store.update { cfg in
+            cfg.asrProfiles.removeAll { $0.id == id }
+        }
+        if vm.selectedASRID == id {
+            vm.selectedASRID = visibleASRProfiles.first?.id
+        }
+    }
+
+    private func deleteLLM(id: UUID) {
+        store.update { cfg in
+            cfg.llmPipeline.profiles.removeAll { $0.id == id }
+        }
+        if vm.selectedLLMID == id {
+            vm.selectedLLMID = store.config.llmPipeline.profiles.first?.id
+        }
+    }
+
+    private func moveASR(id: UUID, offset: Int) {
+        store.update { cfg in
+            guard let idx = cfg.asrProfiles.firstIndex(where: { $0.id == id }) else { return }
+            let target = idx + offset
+            guard cfg.asrProfiles.indices.contains(target) else { return }
+            cfg.asrProfiles.move(
+                fromOffsets: IndexSet(integer: idx),
+                toOffset: offset > 0 ? target + 1 : target
+            )
+        }
+    }
+
+    private func moveLLM(id: UUID, offset: Int) {
+        store.update { cfg in
+            guard let idx = cfg.llmPipeline.profiles.firstIndex(where: { $0.id == id }) else { return }
+            let target = idx + offset
+            guard cfg.llmPipeline.profiles.indices.contains(target) else { return }
+            cfg.llmPipeline.profiles.move(
+                fromOffsets: IndexSet(integer: idx),
+                toOffset: offset > 0 ? target + 1 : target
+            )
+        }
     }
 
     // MARK: - History Tab
@@ -616,35 +984,11 @@ public struct SettingsView: View {
     private var historyTab: some View {
         let filtered = filteredHistoryEntries
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    TextField("搜索历史记录", text: $vm.historySearchQuery)
-                        .textFieldStyle(.plain)
-                    if !vm.historySearchQuery.isEmpty {
-                        Button {
-                            vm.historySearchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.callout)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.borderless)
-                        .help("清除搜索")
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                )
+            HStack(spacing: 10) {
+                NativeSearchField(text: $vm.historySearchQuery, placeholder: "搜索历史记录")
+                    .frame(maxWidth: 280)
+
+                Spacer()
 
                 Text("\(filtered.count) 条")
                     .font(.caption.monospacedDigit())
@@ -837,9 +1181,7 @@ public struct SettingsView: View {
             } header: {
                 Text("快捷触发")
             } footer: {
-                Text("若鼠标侧键被驱动拦截长按，请在驱动中留空该键，或改绑前进侧键 / 中键。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                sectionFooter("若鼠标侧键被驱动拦截长按，请在驱动中留空该键，或改绑前进侧键 / 中键。")
             }
 
             Section("录音与提示音") {
@@ -924,9 +1266,7 @@ public struct SettingsView: View {
             } header: {
                 Text("上屏与胶囊")
             } footer: {
-                Text("当目标输入框不可读或无焦点时，保留转写结果以便手动粘贴。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                sectionFooter("当目标输入框不可读或无焦点时，保留转写结果以便手动粘贴。")
             }
 
             Section {
@@ -935,9 +1275,7 @@ public struct SettingsView: View {
             } header: {
                 Text("智能上下文")
             } footer: {
-                Text("默认关闭；自动跳过密码框、密码管理器、终端及敏感文件窗口。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                sectionFooter("默认关闭；自动跳过密码框、密码管理器、终端及敏感文件窗口。")
             }
 
             Section("系统权限") {
@@ -1005,23 +1343,23 @@ public struct SettingsView: View {
     }()
 
     private var aboutTab: some View {
-        VStack(spacing: 0) {
-            aboutIdentityHeader
-            Form {
-                aboutUpdateSection
-                aboutSupportAndLinksSection
+        Form {
+            Section {
+                aboutIdentityRow
             }
-            .formStyle(.grouped)
+            aboutUpdateSection
+            aboutSupportAndLinksSection
         }
+        .formStyle(.grouped)
     }
 
-    private var aboutIdentityHeader: some View {
+    private var aboutIdentityRow: some View {
         HStack(spacing: 14) {
             if let icon = AppMetadata.appIconImage {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 56, height: 56)
+                    .frame(width: 52, height: 52)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1052,9 +1390,7 @@ public struct SettingsView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
-        .padding(.bottom, 6)
+        .padding(.vertical, 4)
     }
 
     private var aboutUpdateSection: some View {
@@ -1082,23 +1418,16 @@ public struct SettingsView: View {
 
             if case .updateAvailable(let release) = updateChecker.state {
                 if !release.releaseNotes.isEmpty {
-                    ScrollView {
-                        Text(release.releaseNotes)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    GroupBox {
+                        ScrollView {
+                            Text(release.releaseNotes)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 110)
                     }
-                    .frame(maxHeight: 110)
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .textBackgroundColor))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                    )
                 }
 
                 updaterStatusRow
@@ -1128,9 +1457,7 @@ public struct SettingsView: View {
         } header: {
             Text("软件更新")
         } footer: {
-            Text("每 24 小时最多检查一次，仅查询 GitHub Releases 公开版本号。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            sectionFooter("每 24 小时最多检查一次，仅查询 GitHub Releases 公开版本号。")
         }
     }
 
@@ -1259,7 +1586,7 @@ public struct SettingsView: View {
     private var updateStatusTitle: String {
         switch updateChecker.state {
         case .idle:
-            return "软件更新"
+            return "尚未检查更新"
         case .checking:
             return "正在检查更新…"
         case .upToDate:
@@ -1317,21 +1644,10 @@ public struct SettingsView: View {
     }
 
     private func aboutLinkRow(title: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title)
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text(value)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
+        LabeledContent(title) {
+            Button(value, action: action)
+                .buttonStyle(.link)
         }
-        .buttonStyle(.plain)
     }
 
     private func permissionRow(

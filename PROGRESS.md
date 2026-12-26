@@ -1,5 +1,18 @@
 # DotSay 项目进度
 
+## 2026-12-26 · 设置窗口侧边栏与 Apple HIG 排版重整（`Jackupupup/redesign-ui-apple-hig`）
+
+- 结合本地 `sosumi` MCP 核查 Apple 官方 HIG（Settings / Toggles / Boxes / Segmented controls / Sidebars / GroupedFormStyle），定位原设置界面（固定 `660×520` 裁切滚动、Header 混塞按钮与开关、列表行控件过密且副标题重复、`Form(.grouped)` footer 默认右对齐、整理风格与词表混排）问题。
+- 重构 `SettingsWindowController.swift` 与 `SettingsView.swift`：
+  - **导航结构**：移除原 `.preference` 顶部 `NSToolbar`，改用 macOS「系统设置」风格的 `NavigationSplitView`（左侧 `.sidebar` 分组导航：模型 / 触发 / 通用 · 记录：历史 / 日志 · 关于，macOS 14+ 隐藏侧边栏开关；窗口默认 `780×590`、最小 `680×480`、支持自由缩放并同步窗口标题）。
+  - **模型页重排**：拆分 `听写模型`、`AI 处理`、`AI 处理模型` 三个纯标题分组。主开关「启用 AI 后处理」移至组内独立 Switch 行（关闭时收起从属配置并提示保留的模型数量）；整理风格分段控件下方紧随左对齐说明；专有词纠正独立成可折叠行（右侧显示条数）；听写与 AI 模型列表精简为勾选框 + 名称 + 去重后的简洁副标题（无拖拽柄/编辑/删除按钮墙），支持单击选中、双击编辑、右键菜单（编辑/启用停用/上移下移/删除）、拖动排序，操作收敛至列表底部 `+ | −` 与 `编辑…` 工具栏。
+  - **全量页面与辅助弹窗对齐**：所有 `Section(footer:)` 说明统一强制左对齐；`历史` 页改用原生 `NSSearchField` 包装；`关于` 页身份区移入 `Form(.grouped)` 顶部保持边距一致；`ModelEditorSheets.swift`、`OnboardingView.swift`、`PermissionRecoveryWindowController.swift` 同步修复 footer 左对齐；`UpdateWindowController.swift` 与 `关于` 页更新日志改用原生 `GroupBox`；`ShortcutRecorderView.swift` 闲置态改用原生边框按钮；`DiagnosticLogView.swift` 补齐条数指示。
+- 严格保持 `HUDPanelController.swift` 与 `LegacyCompatibility.swift` 零改动。
+- **实机截图复核与侧边栏/控件间距补修**：核查 `sosumi` 的 `typography`、`accessibility`、`color`、`sf-symbols`、`materials` 官方文档，并用 `cua-driver` 查看 `build/DotSay.app` 实机窗口截图，发现：① SwiftUI 自动生成的侧边栏折叠按钮仍贴在左上角顶住「模型」行；② 侧边栏 `176–192pt` 偏窄、行间距紧；③ 列表底部 `+ / −` 无边框按钮仅 `24×20pt` 且间距只有 `4pt`；④ `780×590` 窗口仍会截断底部「AI 处理模型」卡片。已将侧边栏拓宽至 `212–260pt`（默认 `228pt`）、顶部增加 DotSay 图标与名称留白并移除工具栏里的 `toggleSidebar` 项、增加侧边栏行垂直内边距；`+ / −` 改为 `12pt` 间距的边框按钮（点击热区 ≥ `28×24pt`）；窗口默认内容尺寸调整为 `840×690`（最小 `740×520`）。
+- **启用 macOS 27 原生 Liquid Glass 与对齐修复**：用 `otool -l` 排查发现 SwiftPM 将 Mach-O `LC_BUILD_VERSION` 标记为 `sdk 13.0`，导致 macOS 27 禁用液态玻璃并回退到旧版扁平外观。已在 `scripts/build_app.sh` 中自动读取 `xcrun --sdk macosx --show-sdk-version` 并传入 `-Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$SDK_VERSION"`，保持 `minos 13.0` 兼容同时写入真实 `sdk 27.3`；同时移除侧边栏未与交通灯/行图标对齐的自定义顶部 `DotSay` 栏、修复「关于」页「软件更新」重复标题，并将 `aboutLinkRow` 改为原生 `LabeledContent` + `.buttonStyle(.link)` 使右侧列像素级对齐。
+- **修正列表底栏 `+ / −` 与补齐删除确认**：将之前因 `.buttonStyle(.bordered)` 叠加 `.frame` 撑大的独立 `+ / −` 按钮替换为原生紧凑的 `NSSegmentedControl` 组合按钮（`controlSize = .small`，每段 `26pt` 宽，与右侧「编辑…」高度一致）；点击 `−` 或右键「删除」均弹出原生 `.alert` 二次确认（取消 / 销毁性删除），防止一键误删 API 凭据。已从本机 `config.v3.bak.json` 恢复误删的 `豆包流式 2.0` 配置（`0600` 权限）。
+- 验证：`swift test` 162 项测试（20 个套件）全部通过；`./scripts/build_app.sh --native` 构建、签名校验通过，`otool -l` 确认 `minos 13.0` / `sdk 27.3`。已重启本地 `build/DotSay.app` 预览进程（PID `30860`，未改动 `/Applications/DotSay.app`），待用户在菜单栏打开新版设置窗口验收。
+
 ## 2026-12-26 · v0.2.0 替换发布（含精简重构与 Apple HIG 界面）
 
 - 核对 `albatross`（`a959c26`）与 `cichlid`（`e4728cc`）两个 worktree 均无未提交改动，提交已全部在本地 `main`，无需额外合并。
@@ -109,3 +122,11 @@
   - **设置窗口与 6 个 Tab**：移除手绘顶部标签栏，改用原生 `NSToolbar`（`.preference` 样式、`window.styleMask = [.titled, .closable]`、记忆上次 Tab、切页同步窗口标题，顺序 `模型 | 触发 | 通用 | 历史 | 日志 | 关于`）；`模型 / 触发 / 通用 / 关于` 全面迁入 `Form(.grouped)` + `LabeledContent`；`历史 / 日志` 改用 `List(.inset)` 与原生空态；键鼠录制器统一为语义色与标准字阶。
   - **模型弹窗与辅助窗口**：`ASRProfileEditorSheet` / `LLMProfileEditorSheet` 统一为 `660×480` 原生 `List(.sidebar)` + `Form(.grouped)` + `DisclosureGroup("高级设置")`；引导页、模型弹窗与设置页清理已下线的 `LocalASR` UI 残影（引导页传入 `existingProfiles` 启用同厂商凭据复用）；权限恢复窗与软件更新窗去除多余描边卡片、胶囊徽章与角标。
 - 每批均通过 `./scripts/build_app.sh --native` 编译与 `codesign --verify` 签名校验（最新产物 `build/DotSay.app`，arm64 Release，27.64s）；下一步待用户安装验收浅/深色模式、各 Tab 与窗口交互。
+
+## 2026-12-27 · 设置窗口按 Apple macOS HIG 复核并改回原生 preference toolbar
+
+- 以 `cua-driver` 重新核验工作区 `build/DotSay.app`。此前误读了 `/Applications/DotSay.app` 的旧版截图，结论已丢弃，后续桌面检查统一使用 `cua-driver`。
+- 结合 Apple HIG「Settings」对 macOS 自定义设置窗口的要求，将 `SettingsView.swift` 的 `NavigationSplitView` 侧边栏导航改回不可自定义、固定可见、始终标示当前 pane 的原生 `NSToolbar`。保留当前分组表单、左对齐说明、模型列表选择与删除确认等改动。
+- `SettingsWindowController.swift` 恢复 toolbar pane 选择和标题同步，窗口改为 `.titled + .closable`，禁用最小化 / 缩放，默认内容尺寸 `760×600`。复核截图显示交通灯状态、toolbar active item 和模型页层级符合 macOS 设置窗口习惯。
+- 验证：`swift test` 162 项测试（20 个套件）全部通过；`./scripts/build_app.sh --native` 构建、签名校验通过。未覆盖 `/Applications/DotSay.app`。
+- 下一步：用户在菜单栏打开工作区新版设置，重点验收浅色 / 深色外观、模型页滚动和各 pane 切换。

@@ -29,42 +29,46 @@ public struct ShortcutRecorderView: View {
 
     public var body: some View {
         HStack(spacing: 8) {
-            Button {
-                if model.isRecording {
-                    stopRecording()
-                } else {
-                    startRecording()
-                }
-            } label: {
-                Text(displayText)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(model.isRecording ? Color.accentColor : Color.primary)
-                    .frame(minWidth: 140)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(model.isRecording ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(model.isRecording ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-
-            if binding != nil && !model.isRecording {
-                Button("清除") {
-                    binding = nil
-                }
-                .controlSize(.small)
-            }
-
             if model.isRecording {
+                Button {
+                    stopRecording()
+                } label: {
+                    Text(displayText)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 140)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.12))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.accentColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
                 Button("取消") {
                     stopRecording()
                 }
                 .controlSize(.small)
+            } else {
+                Button {
+                    startRecording()
+                } label: {
+                    Text(displayText)
+                        .frame(minWidth: 120)
+                }
+                .controlSize(.regular)
+
+                if binding != nil {
+                    Button("清除") {
+                        binding = nil
+                    }
+                    .controlSize(.small)
+                }
             }
         }
         .onDisappear {
