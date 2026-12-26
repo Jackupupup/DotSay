@@ -51,12 +51,12 @@ DotSay 安装与首次打开说明 / First Launch Guide
    - 麦克风 (Microphone)
    - 输入监控 (Input Monitoring)
    - 辅助功能 (Accessibility)
-3. 在设置「模型」页下载免费本地离线模型（SenseVoice Small），或填入你自己的云端 API Key 即可使用。
+3. 在设置「模型」页填入你自己的云端 API Key 即可使用。
 
 [English]
 1. Drag DotSay.app into the Applications folder.
 2. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
-3. Download the free local offline model (SenseVoice Small) or add your own cloud API key(s) in Settings → Models to start dictating.
+3. Add your own cloud API key(s) in Settings → Models to start dictating.
 EOF
 else
     echo "[2/4] Re-signing staged app with ad-hoc signature & Hardened Runtime (strips personal developer cert)..."
@@ -77,7 +77,7 @@ DotSay 安装与首次打开说明 / First Launch Guide
    - 麦克风 (Microphone)
    - 输入监控 (Input Monitoring)
    - 辅助功能 (Accessibility)
-4. 在设置「模型」页下载免费本地离线模型（SenseVoice Small），或填入你自己的云端 API Key 即可使用。
+4. 在设置「模型」页填入你自己的云端 API Key 即可使用。
 
 [English]
 1. Drag DotSay.app into the Applications folder.
@@ -86,7 +86,7 @@ DotSay 安装与首次打开说明 / First Launch Guide
        xattr -cr /Applications/DotSay.app
    (Or click "Open Anyway" in System Settings → Privacy & Security.)
 3. Follow the 3-step onboarding to grant Microphone, Input Monitoring, and Accessibility.
-4. Download the free local offline model (SenseVoice Small) or add your own cloud API key(s) in Settings → Models to start dictating.
+4. Add your own cloud API key(s) in Settings → Models to start dictating.
 EOF
 fi
 

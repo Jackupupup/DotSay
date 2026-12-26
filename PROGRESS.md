@@ -1,5 +1,11 @@
 # DotSay 项目进度
 
+## 2026-12-26 · v0.2.0 替换发布（含精简重构与 Apple HIG 界面）
+
+- 核对 `albatross`（`a959c26`）与 `cichlid`（`e4728cc`）两个 worktree 均无未提交改动，提交已全部在本地 `main`，无需额外合并。
+- 清理 `scripts/build_dmg.sh`、`README.md`、`README.en.md` 中残留的本地离线模型（SenseVoice Small）说明；`swift test` 162 项测试（20 个套件）全部通过。
+- 重新构建并挂载校验通用 DMG（`arm64` + `x86_64`，`minos 13.0`，ad-hoc + Hardened Runtime，版本号 `0.2.0` / 构建号 `10`，3.3 MB），已备份上一版 `v0.2.0` DMG 与元数据至 `build/release-archive-v0.2.0-prev/`，推送 `main`、更新 `v0.2.0` 标签并替换 GitHub Release 资产与说明。
+
 ## 2026-12-26 · v0.2.0 发布
 
 - 用户完成本地版测试后确认发布。`Resources/Info.plist`、`AppMetadata.swift` 和 `scripts/build_dmg.sh` 已统一至 `v0.2.0`，构建号为 `10`。

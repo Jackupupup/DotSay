@@ -34,7 +34,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
   Supports any custom keyboard shortcut or mouse button, with both hold-to-talk and tap-to-toggle modes.
 - **Multi-Provider Priority & Auto-Fallback**
   Drag to reorder providers; DotSay automatically switches to a backup provider if the primary one fails or times out.
-  - **Speech Recognition**: Optional on-demand **local offline model (SenseVoice Small)**, plus built-in presets for Volcengine Doubao, Alibaba Bailian, DeepSeek, and Custom OpenAI-compatible endpoints.
+  - **Speech Recognition**: Built-in presets for Volcengine Doubao, Alibaba Bailian, and other major cloud providers, plus Custom OpenAI-compatible endpoints.
   - **AI Text Polish**: Built-in presets for Alibaba Bailian, Volcengine Ark, DeepSeek, plus Custom OpenAI-compatible endpoints.
 - **Minimal Floating Capsule**
   Displays live text and status while you speak and supports retrying or re-transcribing the last recording from the menu bar. DotSay copies the result when it detects no active text field. After pasting, DotSay checks the editor when possible and restores the previous clipboard once it confirms delivery. If it cannot confirm delivery, it keeps the transcript on the clipboard silently. The green check and elapsed time indicate dictation completion. Delivery verification is recorded in the log. You can turn off this clipboard fallback in Settings.
@@ -59,7 +59,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
    - **Microphone** — on-demand voice capture only
    - **Input Monitoring** — global keyboard & mouse triggers
    - **Accessibility** — pasting text
-5. Open **Settings → Models** to download the free local offline model (SenseVoice Small) or add your own cloud API key(s).
+5. Open **Settings → Models** to add your own cloud API key(s).
 
 ---
 
@@ -67,8 +67,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
 
 All settings, API keys, and dictation history are stored strictly locally on your Mac (`~/Library/Application Support/DotSay/`, `0600` permissions).
 
-- **Local Offline Dictation**: Enabling the local SenseVoice Small model downloads ~168 MB of runtime and model files on demand from official `github.com/k2-fsa/sherpa-onnx` releases (verified against pinned SHA-256 checksums on download and every load) and transcribes offline on your Mac. If you also keep a cloud backup ASR or cloud AI polish enabled, failover audio or transcripts will still be sent to those configured cloud endpoints (disable cloud ASR backups and AI polish for 100% offline use).
-- **Cloud APIs**: Audio and text are sent **only** over TLS (`https://` / `wss://`) to cloud endpoints you explicitly configure and enable; with cloud models and AI polish disabled, everything stays 100% local and offline.
+- **Cloud APIs**: Audio and text are sent **only** over TLS (`https://` / `wss://`) to cloud endpoints you explicitly configure and enable.
 - **Sensitive Context Protection**: Optional Smart Context (active app name and cursor context) is **disabled by default** and automatically skips password fields, password managers, terminals, and sensitive filenames (such as `.env`, `.pem`, `.key`).
 - **Automatic Update Checks**: Enabled by default (can be turned off in **Settings → About**), sending at most one cookieless GET request every 24 hours to `https://api.github.com/repos/Jackupupup/DotSay/releases/latest`. In-app updates require a valid remote SHA-256 digest and strict code-signature verification before installation.
 
