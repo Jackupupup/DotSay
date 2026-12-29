@@ -5,46 +5,6 @@ import Testing
 
 @Suite("SmartPasterInjection")
 struct SmartPasterInjectionTests {
-    @Test func verifiesExpectedPasteAtTheOriginalUTF16Selection() throws {
-        let paste = try #require(SmartPaster.PasteObservation(
-            text: "听写", beforeText: "🚀旧内容", selection: 2..<3
-        ))
-        #expect(paste.matches(text: "🚀听写内容", selection: nil))
-        #expect(!paste.matches(text: "🚀旧内容", selection: 2..<3))
-        #expect(!paste.matches(text: "🚀别的内容", selection: 4..<4))
-        #expect(!paste.matches(text: nil, selection: nil))
-        let empty = try #require(SmartPaster.PasteObservation(text: "听写", beforeText: "", selection: nil))
-        #expect(empty.matches(text: "听写", selection: nil))
-        #expect(SmartPaster.PasteObservation(text: "听写", beforeText: nil, selection: nil) == nil)
-    }
-
-    @Test func verifiesLocalizedPasteInRichEditorWithMissingOrStaleSelection() throws {
-        for selection in [nil, 0..<0, 9..<9] as [Range<Int>?] {
-            let paste = try #require(SmartPaster.PasteObservation(
-                text: "🚀 听写\n下一行", beforeText: "开头\n结尾", selection: selection
-            ))
-            #expect(paste.matches(text: "开头\r\n🚀\u{00A0}听写\r\n下一行结尾\n", selection: nil))
-            #expect(!paste.matches(text: "开头\n结尾\n", selection: nil))
-            #expect(!paste.matches(text: "开头\n听写结尾", selection: nil))
-            #expect(!paste.matches(text: "开头\n🚀 听写\n下一行和另一段结尾", selection: nil))
-        }
-        let existing = try #require(SmartPaster.PasteObservation(
-            text: "已经存在", beforeText: "已经存在\n旧内容", selection: nil
-        ))
-        #expect(!existing.matches(text: "已经存在\n新内容", selection: nil))
-        #expect(existing.matches(text: "已经存在\n旧内容已经存在", selection: nil))
-    }
-
-    @Test func identicalPasteRequiresCaretAtEndOfReplacement() throws {
-        let paste = try #require(SmartPaster.PasteObservation(
-            text: "原文", beforeText: "这是原文。", selection: 2..<4
-        ))
-        #expect(!paste.matches(text: "这是原文。", selection: 2..<4))
-        #expect(!paste.matches(text: "这是原文。", selection: 0..<0))
-        #expect(!paste.matches(text: "这是原文。", selection: nil))
-        #expect(paste.matches(text: "这是原文。", selection: 4..<4))
-    }
-
     @MainActor
     @Test func restoresOriginalClipboardAndPreservesNewCopies() throws {
         let pasteboard = NSPasteboard.withUniqueName()

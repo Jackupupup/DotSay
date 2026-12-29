@@ -37,7 +37,7 @@ Most voice dictation apps today feel heavy — eating up RAM and disk space whil
   - **Speech Recognition**: Built-in presets for Volcengine Doubao, Alibaba Bailian, and other major cloud providers, plus Custom OpenAI-compatible endpoints.
   - **AI Text Polish**: Built-in presets for Alibaba Bailian, Volcengine Ark, DeepSeek, plus Custom OpenAI-compatible endpoints.
 - **Minimal Floating Capsule**
-  Displays live text and status while you speak and supports retrying or re-transcribing the last recording from the menu bar. DotSay copies the result when it detects no active text field. After pasting, DotSay checks the editor when possible and restores the previous clipboard once it confirms delivery. If it cannot confirm delivery, it keeps the transcript on the clipboard silently. The green check and elapsed time indicate dictation completion. Delivery verification is recorded in the log. You can turn off this clipboard fallback in Settings.
+  Displays live text and status while you speak and supports retrying or re-transcribing the last recording from the menu bar. DotSay copies the result to the clipboard on explicit fallbacks (no active text field, focus change, or failed paste event). After posting Cmd+V, it completes immediately and restores the previous clipboard in the background instead of blocking on read-back verification. You can turn off this clipboard fallback in Settings.
 - **Thoughtful Everyday Polish**
   - Searchable local history with original-vs-polished diff view and one-click copy.
   - Subtle built-in start/stop sound cues with toggle and volume control.

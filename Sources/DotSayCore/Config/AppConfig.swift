@@ -931,7 +931,7 @@ public struct ASRProfile: Codable, Equatable, Identifiable, Sendable {
 
     public func isReady(localAssetCheck: (String) -> Bool = { _ in false }) -> Bool {
         switch kind {
-        case .localSenseVoice: return localAssetCheck(model.isEmpty ? LocalASRModelID.senseVoiceSmall : model)
+        case .localSenseVoice: return localAssetCheck(model.isEmpty ? "sensevoice-small" : model)
         case .bailianRealtimeWS, .bailianInferenceWS: return !baseURL.isEmpty && !model.isEmpty && !apiKey.isEmpty
         case .doubaoStreaming:
             switch doubaoAuthMode {
@@ -1100,7 +1100,6 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var systemPrompt: String
     public var profiles: [LLMProfile]
-    public var speculativePrePolish: Bool
     public var polishPreset: PolishPreset
     public var customPrompt: String
     public var hotwords: HotwordTable
@@ -1110,7 +1109,6 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
         enabled: Bool = true,
         systemPrompt: String = LLMConfig.defaultSystemPrompt,
         profiles: [LLMProfile] = [.bailianDefault()],
-        speculativePrePolish: Bool = false,
         polishPreset: PolishPreset = .clean,
         customPrompt: String = "",
         hotwords: HotwordTable = HotwordTable(),
@@ -1119,7 +1117,6 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
         self.enabled = enabled
         self.systemPrompt = systemPrompt
         self.profiles = profiles
-        self.speculativePrePolish = speculativePrePolish
         self.polishPreset = polishPreset
         self.customPrompt = customPrompt
         self.hotwords = hotwords
@@ -1130,7 +1127,7 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
         case enabled
         case systemPrompt
         case profiles
-        case speculativePrePolish, polishPreset, customPrompt, hotwords, hotwordsMigrationCompleted
+        case polishPreset, customPrompt, hotwords, hotwordsMigrationCompleted
     }
 
     public init(from decoder: Decoder) throws {
@@ -1138,7 +1135,6 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
         self.enabled = try container.decode(Bool.self, forKey: .enabled)
         self.systemPrompt = try container.decode(String.self, forKey: .systemPrompt)
         self.profiles = try container.decode([LLMProfile].self, forKey: .profiles)
-        self.speculativePrePolish = try container.decodeIfPresent(Bool.self, forKey: .speculativePrePolish) ?? false
         self.polishPreset = try container.decodeIfPresent(PolishPreset.self, forKey: .polishPreset) ?? .clean
         self.customPrompt = try container.decodeIfPresent(String.self, forKey: .customPrompt) ?? ""
         self.hotwords = try container.decodeIfPresent(HotwordTable.self, forKey: .hotwords) ?? HotwordTable()
@@ -1324,7 +1320,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
             self.llmPipeline.polishPreset = self.polishPreset
             self.llmPipeline.customPrompt = self.customPrompt
             self.llmPipeline.hotwords = self.hotwords
-            self.llmPipeline.speculativePrePolish = false
         }
         self.version = 3
         let decodedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding)

@@ -74,12 +74,6 @@ public enum ActiveContextReader {
         "authy", "yubico", "roboform", "keeper", "nordpass"
     ]
 
-    private static let sensitiveAppNameHints: [String] = [
-        "1password", "bitwarden", "keepass", "lastpass", "dashlane",
-        "enpass", "proton pass", "keychain", "passwords", "密码", "钥匙串",
-        "terminal", "iterm", "warp", "ghostty", "alacritty", "kitty", "wezterm", "termius", "终端"
-    ]
-
     private static let sensitiveWindowPatterns: [String] = [
         ".env", ".pem", ".key", ".p12", ".pfx", ".kdbx",
         "id_rsa", "id_ed25519", "id_ecdsa", "known_hosts", "authorized_keys",
@@ -98,14 +92,8 @@ public enum ActiveContextReader {
     }
 
     public static func isSensitiveContextApp(bundleID: String?, appName: String?) -> Bool {
-        if isPasswordManagerApp(bundleID: bundleID, appName: appName) {
-            return true
-        }
-        if AXTextReader.isTerminalBundleID(bundleID) {
-            return true
-        }
-        let lowerName = appName?.lowercased() ?? ""
-        return sensitiveAppNameHints.contains(where: { lowerName.contains($0) })
+        isPasswordManagerApp(bundleID: bundleID, appName: appName)
+            || AXTextReader.isTerminalApp(bundleID: bundleID, appName: appName)
     }
 
     public static func isSensitiveWindowOrDocument(_ titleOrPath: String?) -> Bool {

@@ -6,7 +6,7 @@ import Testing
 struct HUDTextScrollTests {
     @Test func clipboardBackupDoesNotOverrideDictationCompletion() {
         for method in [PasteDeliveryMethod.commandV, .unicodeEvents] {
-            let result = PasteResult(text: "听写", method: method, retainedUnconfirmedPaste: true)
+            let result = PasteResult(text: "听写", method: method)
             let notice = DictationNotice.completion(result: result, warning: nil, usedFallback: false, elapsed: 0.8)
             #expect(notice?.style == .success)
             #expect(notice?.message == "0.8s")

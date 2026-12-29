@@ -178,11 +178,8 @@ struct SecurityHardeningTests {
 
         #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.tencent.xinWeChat", appName: "微信") == true)
         #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.apple.Terminal", appName: "Terminal") == true)
-        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "dev.zed.Zed", appName: "Zed") == true)
-        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.parallels.desktop.console", appName: "Parallels Desktop") == true)
-        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.microsoft.rdc.macos", appName: "Windows App") == true)
-        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.youqu.todesk.mac", appName: "ToDesk") == true)
         #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "com.apple.Safari", appName: "Safari") == false)
+        #expect(AXTextReader.shouldAssumeEditableApp(bundleID: "dev.zed.Zed", appName: "Zed") == false)
 
         #expect(AXTextReader.isTerminalTarget(bundleID: "com.tencent.xinWeChat", appName: "微信", pid: nil) == false)
 
@@ -205,7 +202,7 @@ struct SecurityHardeningTests {
         #expect(AXTextReader.shouldEnableEnhancedAccessibility(
             bundleID: "com.google.Chrome",
             appName: "Google Chrome",
-            frameworkEntries: []
+            frameworkEntries: ["Google Chrome Framework.framework", "chrome_crashpad_handler"]
         ) == true)
         #expect(AXTextReader.shouldEnableEnhancedAccessibility(
             bundleID: "com.example.customapp",
@@ -245,27 +242,9 @@ struct SecurityHardeningTests {
     }
 
     @Test func chromiumPWAAppsAreTreatedAsEditableWithoutAXProbing() {
-        #expect(AXTextReader.isChromiumPWAApp(
-            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
-            executableName: "app_mode_loader"
-        ) == true)
-        #expect(AXTextReader.isChromiumPWAApp(
-            bundleID: "com.google.Chrome.app.abcdefghijklmnop",
-            executableName: "app_mode_loader"
-        ) == true)
-        #expect(AXTextReader.isChromiumPWAApp(
-            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
-            executableName: nil
-        ) == true)
-        #expect(AXTextReader.isChromiumPWAApp(
-            bundleID: "com.apple.Safari",
-            executableName: "Safari"
-        ) == false)
-        #expect(AXTextReader.shouldAssumeEditableApp(
-            bundleID: "com.citrolabs.ego.lite.app.lodlkdfmihgonocnmddehnfgiljnadcf",
-            appName: "X",
-            executableName: "app_mode_loader"
-        ) == false)
+        #expect(AXTextReader.isChromiumPWAApp(executableName: "app_mode_loader") == true)
+        #expect(AXTextReader.isChromiumPWAApp(executableName: "Safari") == false)
+        #expect(AXTextReader.isChromiumPWAApp(executableName: nil) == false)
         #expect(AXTextReader.shouldAssumeEditableApp(
             bundleID: "com.citrolabs.ego.lite",
             appName: "ego lite",

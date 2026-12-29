@@ -18,78 +18,18 @@ public enum AXTextReader {
         return lowerName == "wechat" || lowerName == "微信"
     }
 
-    /// Apps where DotSay should assume a text field is ready for paste without probing Accessibility.
-    /// Includes AX-restricted apps (WeChat), terminals, custom canvas editors, and remote desktop / VM clients.
+    /// Apps where DotSay should assume a text field is ready for paste without relying on AX focus probing.
+    /// Covers AX-restricted apps (anti-automation), terminals, system overlay hosts, and Chromium PWA shims.
     public static func shouldAssumeEditableApp(
         bundleID: String?,
         appName: String? = nil,
-        executableName: String? = nil
+        executableName: String? = nil,
+        activationPolicy: NSApplication.ActivationPolicy? = nil
     ) -> Bool {
         if isAccessibilityRestrictedApp(bundleID: bundleID, appName: appName) {
             return true
         }
         if isTerminalBundleID(bundleID) {
-            return true
-        }
-        let lowerBundle = bundleID?.lowercased() ?? ""
-        guard !lowerBundle.isEmpty else { return false }
-        let alwaysEditableHints = [
-            "zed", "jetbrains", "xcode",
-            "parallels", "vmware", "utmapp.utm",
-            "microsoft.rdc", "apple.screensharing",
-            "rustdesk", "todesk", "sunlogin",
-            "teamviewer", "anydesk", "moonlight",
-            "realvnc", "vncviewer"
-        ]
-        return alwaysEditableHints.contains(where: { lowerBundle.contains($0) })
-    }
-
-    /// Chromium installed web apps / PWA app-mode shims are generated `.app` bundles whose
-    /// executable is `app_mode_loader` and whose bundle ID is `<browser bundle id>.app.<id>`.
-    /// They have no `Contents/Frameworks`, and the shim process usually does not expose the
-    /// embedded web contents through Accessibility, so AX probing must not be used to decide
-    /// whether a text field is focused.
-    public static func isChromiumPWAApp(bundleID: String?, executableName: String? = nil) -> Bool {
-        if executableName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app_mode_loader" {
-            return true
-        }
-        let lower = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard lower.contains(".app.") else { return false }
-        let browserHints = [
-            "com.google.chrome",
-            "org.chromium",
-            "com.microsoft.edgemac",
-            "com.brave.browser",
-            "company.thebrowser.",
-            "com.vivaldi.",
-            "com.operasoftware.",
-            "com.citrolabs.ego"
-        ]
-        return browserHints.contains(where: { lower.contains($0) })
-    }
-
-    public static func isChromiumPWAApp(for app: NSRunningApplication?) -> Bool {
-        guard let app else { return false }
-        return isChromiumPWAApp(
-            bundleID: app.bundleIdentifier,
-            executableName: app.executableURL?.lastPathComponent
-        )
-    }
-
-    /// Decides whether DotSay should assume a focused editable field without a reliable AX tree.
-    /// PWA shims and system overlay hosts (Spotlight / Siri AI) can have no web-content AX tree or
-    /// report focus under a helper PID, so refusing to paste based on AX would wrongly copy-only.
-    public static func shouldAssumeEditableApp(
-        bundleID: String?,
-        appName: String?,
-        executableName: String?,
-        activationPolicy: NSApplication.ActivationPolicy?
-    ) -> Bool {
-        if shouldAssumeEditableApp(
-            bundleID: bundleID,
-            appName: appName,
-            executableName: executableName
-        ) {
             return true
         }
         if isSystemOverlayApp(
@@ -99,20 +39,19 @@ public enum AXTextReader {
         ) {
             return true
         }
-        return isChromiumPWAApp(bundleID: bundleID, executableName: executableName)
+        return isChromiumPWAApp(executableName: executableName)
     }
 
-    /// Returns true when an AX element is only a container/window wrapper rather than an actual
-    /// control. Chromium PWA shims (`app_mode_loader`) can expose only their chrome through AX and
-    /// omit the embedded web contents; in that case a wrapper/nil focus must not be treated as
-    /// "no text input".
-    public static func isAXBlindContainer(_ element: AXUIElement) -> Bool {
-        let role = roleName(of: resolveEditableContainer(from: element))
-        return role == (kAXWindowRole as String)
-            || role == (kAXGroupRole as String)
-            || role == (kAXUnknownRole as String)
-            || role == "AXGenericElement"
-            || role == (kAXScrollAreaRole as String)
+    /// Chromium installed web apps / PWA app-mode shims are generated `.app` bundles whose
+    /// executable is `app_mode_loader` with no `Contents/Frameworks`, so AX probing cannot
+    /// reliably inspect the embedded web contents.
+    public static func isChromiumPWAApp(executableName: String?) -> Bool {
+        executableName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "app_mode_loader"
+    }
+
+    public static func isChromiumPWAApp(for app: NSRunningApplication?) -> Bool {
+        guard let app else { return false }
+        return isChromiumPWAApp(executableName: app.executableURL?.lastPathComponent)
     }
 
     /// Returns true only for Chromium / Electron apps that require `AXEnhancedUserInterface`
@@ -139,31 +78,7 @@ public enum AXTextReader {
             return false
         }
 
-        let lowerBundle = bundleID?.lowercased() ?? ""
-        let chromiumBundleHints = [
-            "com.google.chrome",
-            "org.chromium",
-            "com.microsoft.edgemac",
-            "com.brave.browser",
-            "company.thebrowser.",
-            "com.vivaldi.",
-            "com.operasoftware.",
-            "com.citrolabs.ego",
-            "com.microsoft.vscode",
-            "com.todesktop.",
-            "com.tinyspeck.slackmacgap",
-            "com.hnc.discord",
-            "notion.id",
-            "com.electron.",
-            "com.tencent.qq",
-            "com.bytedance.feishu",
-            "com.alibaba.dingtalk"
-        ]
-        if chromiumBundleHints.contains(where: { lowerBundle.contains($0) }) {
-            return true
-        }
-
-        if isChromiumPWAApp(bundleID: bundleID, executableName: executableName) {
+        if isChromiumPWAApp(executableName: executableName) {
             return true
         }
 
@@ -693,15 +608,6 @@ public enum AXTextReader {
         var cfRange = CFRange(location: lower, length: length)
         guard let value = AXValueCreate(.cfRange, &cfRange) else { return false }
         return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
-    }
-
-    public static func hasFocusedEditableInput() -> Bool {
-        if !PermissionManager.accessibilityGranted { return true }
-        if !Thread.isMainThread,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            return true
-        }
-        return focusedInputState() == .editable
     }
 
     enum FocusedInputState: String {

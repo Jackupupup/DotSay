@@ -16,18 +16,15 @@ public enum PasteDeliveryMethod: String, Equatable, Sendable {
 public struct PasteResult: Equatable, Sendable {
     public let text: String
     public let method: PasteDeliveryMethod
-    public let retainedUnconfirmedPaste: Bool
     public let pasteFailed: Bool
 
     public init(
         text: String,
         method: PasteDeliveryMethod,
-        retainedUnconfirmedPaste: Bool = false,
         pasteFailed: Bool = false
     ) {
         self.text = text
         self.method = method
-        self.retainedUnconfirmedPaste = retainedUnconfirmedPaste
         self.pasteFailed = pasteFailed
     }
 }
@@ -45,65 +42,6 @@ public enum SmartPaster {
     @MainActor private static var pendingPaste: (
         pasteboardName: NSPasteboard.Name, changeCount: Int, original: [PasteboardSnapshotItem]
     )?
-
-    struct PasteObservation {
-        private let insertedText: String
-        private let beforeText: String
-        private let expectedText: String?
-        private let expectedCaret: Range<Int>?
-
-        init?(text: String, beforeText: String?, selection: Range<Int>?) {
-            guard let beforeText else { return nil }
-            self.insertedText = Self.normalize(text)
-            self.beforeText = Self.normalize(beforeText)
-            guard let selection = selection ?? (beforeText.isEmpty ? 0..<0 : nil),
-                  selection.lowerBound >= 0, selection.upperBound <= beforeText.utf16.count else {
-                expectedText = nil
-                expectedCaret = nil
-                return
-            }
-            let expected = AXTextReader.spliceUTF16(beforeText, utf16Range: selection, replacement: text)
-            expectedText = Self.normalize(expected)
-            // Identical replacements can only be confirmed by seeing the selection collapse.
-            let caret = selection.lowerBound + text.utf16.count
-            expectedCaret = self.expectedText == self.beforeText ? caret..<caret : nil
-        }
-
-        func matches(text: String?, selection: @autoclosure () -> Range<Int>?) -> Bool {
-            guard let text else { return false }
-            let afterText = Self.normalize(text)
-            if afterText == expectedText {
-                return expectedCaret == nil || selection() == expectedCaret
-            }
-            guard beforeText != afterText, !insertedText.isEmpty else { return false }
-
-            // Rich text editors can expose text while omitting the selection or reporting stale offsets.
-            // Require the complete transcript to cover the newly changed text in the same editor.
-            let before = Array(beforeText.utf16)
-            let after = Array(afterText.utf16)
-            let sharedLength = min(before.count, after.count)
-            let prefixLength = zip(before, after).prefix { $0 == $1 }.count
-            let suffixLength = zip(before.reversed(), after.reversed())
-                .prefix(sharedLength - prefixLength).prefix { $0 == $1 }.count
-            let changeEnd = after.count - suffixLength
-            guard prefixLength < changeEnd else { return false }
-
-            let transcriptLength = insertedText.utf16.count
-            guard transcriptLength >= changeEnd - prefixLength else { return false }
-            let earliestStart = max(0, changeEnd - transcriptLength)
-            let latestStart = min(prefixLength, after.count - transcriptLength)
-            guard earliestStart <= latestStart else { return false }
-            let searchRange = NSRange(location: earliestStart, length: latestStart - earliestStart + transcriptLength)
-            return (afterText as NSString).range(of: insertedText, options: .literal, range: searchRange).location != NSNotFound
-        }
-
-        private static func normalize(_ text: String) -> String {
-            text.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-                .replacingOccurrences(of: "\u{00A0}", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
 
     @discardableResult
     public static func writeTransientString(_ text: String, to pasteboard: NSPasteboard) -> Bool {
@@ -259,15 +197,12 @@ public enum SmartPaster {
         let diagnostics = DiagnosticLogStore.shared
         func result(
             _ text: String, _ method: PasteDeliveryMethod, _ outcome: String,
-            retainedUnconfirmedPaste: Bool = false, pasteFailed: Bool = false
+            pasteFailed: Bool = false
         ) -> PasteResult {
             diagnostics.record("delivery", session: session, [
                 "method": method.rawValue, "outcome": outcome, "chars": String(text.count)
             ])
-            return PasteResult(
-                text: text, method: method,
-                retainedUnconfirmedPaste: retainedUnconfirmedPaste, pasteFailed: pasteFailed
-            )
+            return PasteResult(text: text, method: method, pasteFailed: pasteFailed)
         }
         diagnostics.recordFocus("injection_target", session: session)
         let frontApp = NSWorkspace.shared.frontmostApplication
@@ -323,10 +258,6 @@ public enum SmartPaster {
                 try? await Task.sleep(nanoseconds: 80_000_000)
 
                 if beforeText == nil {
-                    if keepClipboardAfterPaste, NSPasteboard.general.changeCount == clipboardVersion {
-                        copyOnly(sanitized)
-                        return result(sanitized, .unicodeEvents, "sent_unverified_clipboard_retained", retainedUnconfirmedPaste: true)
-                    }
                     logger.notice("Inserted via unicodeEvents role=\(role, privacy: .public) remoteXPC=true chars=\(sanitized.count, privacy: .public)")
                     return result(sanitized, .unicodeEvents, "sent_unverified")
                 }
@@ -362,19 +293,6 @@ public enum SmartPaster {
             return result(sanitized, .copiedFallback, "secure_event_input")
         }
 
-        let observation: PasteObservation?
-        var verification = "editor_unavailable"
-        if let target = focusedTarget, !isTerminal, AXTextReader.isElementEditable(target),
-           !ActiveContextReader.isPasswordManagerApp(bundleID: frontApp?.bundleIdentifier, appName: frontApp?.localizedName) {
-            let beforeText = AXTextReader.readText(of: target, allowStaticTextFallback: false)
-            observation = PasteObservation(
-                text: sanitized, beforeText: beforeText, selection: AXTextReader.selectedTextRange(of: target)
-            )
-            verification = observation == nil ? "text_unavailable_before_paste" : "text_unavailable_after_paste"
-        } else {
-            observation = nil
-        }
-
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID else {
             if keepClipboardAfterPaste {
                 copyOnly(sanitized)
@@ -393,38 +311,8 @@ public enum SmartPaster {
             )
         }
 
-        let restoreDelay = Duration.milliseconds(max(80, min(800, restoreDelayMs)))
-        let clock = ContinuousClock()
-        let postedAt = clock.now
-        if let observation, let target = focusedTarget {
-            let deadline = postedAt + max(restoreDelay, .milliseconds(600))
-            while clock.now < deadline, !Task.isCancelled {
-                try? await clock.sleep(until: min(clock.now + .milliseconds(50), deadline))
-                guard !Task.isCancelled, pendingPaste?.changeCount == changeCount,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID else { break }
-                let afterText = AXTextReader.readText(of: target, allowStaticTextFallback: false)
-                if afterText != nil {
-                    verification = "insertion_not_observed"
-                }
-                if observation.matches(
-                    text: afterText,
-                    selection: AXTextReader.selectedTextRange(of: target)
-                ) {
-                    finishPaste(changeCount, on: pasteboard, retainText: false)
-                    return result(sanitized, .commandV, "verified")
-                }
-            }
-        }
-
-        if !keepClipboardAfterPaste {
-            try? await clock.sleep(until: postedAt + restoreDelay)
-        }
-        diagnostics.record("paste_verification_unconfirmed", session: session, ["reason": verification])
-        let retained = finishPaste(changeCount, on: pasteboard, retainText: keepClipboardAfterPaste)
-        return result(
-            sanitized, .commandV, retained ? "sent_unverified_clipboard_retained" : "sent_unverified",
-            retainedUnconfirmedPaste: retained
-        )
+        scheduleRestore(changeCount, on: pasteboard, delayMs: restoreDelayMs)
+        return result(sanitized, .commandV, "sent")
     }
 
     @MainActor
@@ -451,7 +339,12 @@ public enum SmartPaster {
             return
         }
 
-        let delayNs = UInt64(max(80, min(800, restoreDelayMs))) * 1_000_000
+        scheduleRestore(changeCount, on: pasteboard, delayMs: restoreDelayMs)
+    }
+
+    @MainActor
+    private static func scheduleRestore(_ changeCount: Int, on pasteboard: NSPasteboard, delayMs: Int) {
+        let delayNs = UInt64(max(80, min(800, delayMs))) * 1_000_000
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: delayNs)
             finishPaste(changeCount, on: pasteboard, retainText: false)

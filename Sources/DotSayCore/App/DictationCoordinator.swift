@@ -513,8 +513,7 @@ public final class DictationCoordinator: ObservableObject {
                 streamingSession: streamingSession,
                 capturedContext: capturedContext,
                 stopTimestamp: stopTimestamp,
-                requireProcessingState: true,
-                prePolisher: nil
+                requireProcessingState: true
             )
         }
     }
@@ -552,8 +551,7 @@ public final class DictationCoordinator: ObservableObject {
                 streamingSession: nil,
                 capturedContext: latest.context,
                 stopTimestamp: Date(),
-                requireProcessingState: true,
-                prePolisher: nil
+                requireProcessingState: true
             )
         }
     }
@@ -564,8 +562,7 @@ public final class DictationCoordinator: ObservableObject {
         streamingSession: StreamingASRSession?,
         capturedContext: ActiveInputContext?,
         stopTimestamp: Date,
-        requireProcessingState: Bool,
-        prePolisher: Any? = nil
+        requireProcessingState: Bool
     ) async {
         let cfg = configStore.config
         let session = diagnosticSession
@@ -661,11 +658,10 @@ public final class DictationCoordinator: ObservableObject {
             let elapsed = Date().timeIntervalSince(stopTimestamp)
             let llmTimingLabel = llmElapsed.map { String(format: "%.2fs", $0) } ?? "skipped"
             NSLog(
-                "[DotSay] Pipeline completed: total=%.2fs, asr=%.2fs, llm=%@, prePolish=%@, asrModel=%@, llmModel=%@",
+                "[DotSay] Pipeline completed: total=%.2fs, asr=%.2fs, llm=%@, asrModel=%@, llmModel=%@",
                 elapsed,
                 asrElapsed,
                 llmTimingLabel,
-                "none",
                 asrResult.providerName,
                 usedLLMProviderName ?? "none"
             )
@@ -678,7 +674,6 @@ public final class DictationCoordinator: ObservableObject {
                 "copyWhenNoInput": String(clipboardFallbackEnabled),
                 "chars": String(finalText.count),
                 "elapsedMs": String(Int(elapsed * 1000)),
-                "prePolish": "none",
                 "llmFailed": String(warningMessage != nil)
             ])
 
