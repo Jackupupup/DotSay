@@ -2,6 +2,14 @@
 
 > 按日期倒序记录实质性开发、重构、测试与发布节点。
 
+## 2026-12-29 · 发布 v0.2.1（构建号 11）
+
+- 版本号统一升级至 `0.2.1`（构建号 `11`）：`Resources/Info.plist`、`AppMetadata.swift`、`scripts/build_dmg.sh`。
+- 包含自 `v0.2.0` 以来的改动：
+  - 设置窗口按 Apple macOS HIG 复核并改回原生 `.preference` `NSToolbar` 与分组表单（`cef637f`）；
+  - 精简 `SmartPaster` 粘贴轮询与阻塞等待、移除冗余应用名/Bundle ID 硬编码清单、清理 `LegacyCompatibility.swift` 与失效桩代码，补充 `AGENTS.md` / `CLAUDE.md`（`21a5829`）。
+- 产物：通用 DMG `DotSay-0.2.1-macOS-Universal.dmg`（`arm64` + `x86_64`，`minos 13.0` / `sdk 27.3`，ad-hoc + Hardened Runtime）。
+
 ## 2026-12-29 · 精简粘贴轮询、冗余应用名单与失效桩代码并推送 main
 
 - `main` 已快进合并 `Jackupupup/perf-investigate-slow-recognition` 的提交 `21a5829` 并推送至远端 `main`：
