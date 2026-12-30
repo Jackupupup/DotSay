@@ -386,4 +386,44 @@ struct SecurityHardeningTests {
         ) == false)
     }
 
+    @Test func recentDictationMemoryEnforcesIsolationTTLSizeAndPrivacyGate() {
+        var memory = RecentDictationMemory()
+        let baseTime = Date(timeIntervalSince1970: 1_000_000)
+
+        // Single-char noise is ignored
+        memory.record(text: "好", appIdentifier: "com.example.a", at: baseTime)
+        #expect(memory.recentTexts(forAppIdentifier: "com.example.a", at: baseTime).isEmpty)
+
+        // Keeps latest 2 entries per app (newest first), isolated across apps
+        memory.record(text: "第一句讨论柱状图", appIdentifier: "com.example.a", at: baseTime)
+        memory.record(text: "第二句步长改成半小时", appIdentifier: "com.example.a", at: baseTime.addingTimeInterval(10))
+        memory.record(text: "第三句问时间轴标签", appIdentifier: "com.example.a", at: baseTime.addingTimeInterval(20))
+        memory.record(text: "另一个应用的句子", appIdentifier: "com.example.b", at: baseTime.addingTimeInterval(25))
+
+        #expect(memory.recentTexts(forAppIdentifier: "com.example.a", at: baseTime.addingTimeInterval(30)) == ["第三句问时间轴标签", "第二句步长改成半小时"])
+        #expect(memory.recentTexts(forAppIdentifier: "com.example.b", at: baseTime.addingTimeInterval(30)) == ["另一个应用的句子"])
+
+        // Entries expire after 120s
+        #expect(memory.recentTexts(forAppIdentifier: "com.example.a", at: baseTime.addingTimeInterval(150)).isEmpty)
+
+        // Enforces 120-char total budget
+        memory.clear()
+        let longA = String(repeating: "甲", count: 80)
+        let longB = String(repeating: "乙", count: 80)
+        memory.record(text: longA, appIdentifier: "com.example.c", at: baseTime)
+        memory.record(text: longB, appIdentifier: "com.example.c", at: baseTime.addingTimeInterval(5))
+        let kept = memory.recentTexts(forAppIdentifier: "com.example.c", at: baseTime.addingTimeInterval(10))
+        #expect(kept.reduce(0) { $0 + $1.count } <= 120)
+        #expect(kept.first == longB)
+
+        // Privacy gate blocks password managers, terminals, and sensitive windows
+        #expect(ActiveContextReader.canShareTextContext(bundleID: "com.agilebits.onepassword7", appName: "1Password", windowTitle: "Vault") == false)
+        #expect(ActiveContextReader.canShareTextContext(bundleID: "com.apple.Terminal", appName: "Terminal", windowTitle: "zsh") == false)
+        #expect(ActiveContextReader.canShareTextContext(bundleID: "com.example.editor", appName: "Editor", windowTitle: ".env.production") == false)
+        #expect(ActiveContextReader.canShareTextContext(bundleID: "com.example.editor", appName: "Editor", windowTitle: "README.md") == true)
+
+        // asrContextTexts merges beforeCursor + recentUtterances newest-first without appName
+        let ctx = ActiveInputContext(appName: "Orca", beforeCursor: "光标前", afterCursor: "光标后", recentUtterances: ["第二句", "光标前", "第一句"])
+        #expect(ctx.asrContextTexts() == ["光标前", "第二句", "第一句"])
+    }
 }

@@ -65,6 +65,8 @@ public enum ASRFailoverExecutor {
         fullPCM: Data,
         remainingPCM: Data,
         primaryStreamingSession: StreamingASRSession?,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = [],
         onSwitchingProvider: (@Sendable (String) -> Void)? = nil,
         streamFinisher: (StreamingASRSession, Data) async throws -> String = { session, tail in
             try await session.finish(finalPCM: tail)
@@ -78,7 +80,12 @@ public enum ASRFailoverExecutor {
 
         let runBuffered: (ASRProfile, Data) async throws -> String = bufferedRunner ?? { profile, pcm in
             let client = HTTPASRClient()
-            return try await client.transcribe(pcmData: pcm, profile: profile)
+            return try await client.transcribe(
+                pcmData: pcm,
+                profile: profile,
+                hotwords: hotwords,
+                contextTexts: contextTexts
+            )
         }
 
         var lastError: Error = ASRError.missingCredentials

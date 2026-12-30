@@ -26,22 +26,31 @@ enum BailianNativeASR {
         return URL(string: "https://\(host)/api/v1/services/aigc/multimodal-generation/generation")
     }
 
-    static func makePayload(wavData: Data, model: String) -> [String: Any] {
-        [
-            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "input": [
-                "messages": [
-                    [
-                        "role": "user",
-                        "content": [
-                            [
-                                "type": "input_audio",
-                                "input_audio": ["data": "data:audio/wav;base64,\(wavData.base64EncodedString())"]
-                            ]
-                        ]
-                    ]
+    static func makePayload(
+        wavData: Data,
+        model: String,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
+    ) -> [String: Any] {
+        var messages: [[String: Any]] = []
+        if let contextText = HTTPASRClient.makeBailianContextText(hotwords: hotwords, contextTexts: contextTexts) {
+            messages.append([
+                "role": "system",
+                "content": [["text": contextText]]
+            ])
+        }
+        messages.append([
+            "role": "user",
+            "content": [
+                [
+                    "type": "input_audio",
+                    "input_audio": ["data": "data:audio/wav;base64,\(wavData.base64EncodedString())"]
                 ]
-            ],
+            ]
+        ])
+        return [
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+            "input": ["messages": messages],
             "parameters": ["format": "wav", "sample_rate": "16000"]
         ]
     }

@@ -30,7 +30,12 @@ public final class HTTPASRClient {
         return Int(Date().timeIntervalSince(start) * 1000)
     }
 
-    public func transcribe(pcmData: Data, profile: ASRProfile) async throws -> String {
+    public func transcribe(
+        pcmData: Data,
+        profile: ASRProfile,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
+    ) async throws -> String {
         var effectiveProfile = profile
         effectiveProfile.timeoutSeconds = Self.adaptiveTimeoutSeconds(
             baseTimeout: profile.timeoutSeconds,
@@ -49,15 +54,15 @@ public final class HTTPASRClient {
         case .localSenseVoice:
             throw ASRError.localInferenceFailed("local inference removed")
         case .bailianRealtimeWS, .bailianInferenceWS:
-            return try await BailianStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile)
+            return try await BailianStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile, hotwords: hotwords)
         case .bailianMultimodal:
-            return try await transcribeBailianMultimodal(wavData: wavData, profile: effectiveProfile)
+            return try await transcribeBailianMultimodal(wavData: wavData, profile: effectiveProfile, hotwords: hotwords, contextTexts: contextTexts)
         case .deepseekASR:
             return try await transcribeDeepSeekASR(wavData: wavData, profile: effectiveProfile)
         case .openAIWhisper:
             return try await transcribeOpenAIWhisper(wavData: wavData, profile: effectiveProfile)
         case .doubaoStreaming:
-            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile)
+            return try await DoubaoStreamingASRSession.transcribeBufferedPCM(pcmData, profile: effectiveProfile, hotwords: hotwords, contextTexts: contextTexts)
         }
     }
 
@@ -69,22 +74,52 @@ public final class HTTPASRClient {
         return max(max(5.0, baseTimeout), adaptive)
     }
 
+    public static func makeBailianContextText(
+        hotwords: HotwordTable,
+        contextTexts: [String],
+        maxTotalChars: Int = 300
+    ) -> String? {
+        guard maxTotalChars > 0 else { return nil }
+        var parts: [String] = []
+        let words = HotwordInjector.asrHotwords(hotwords)
+        if !words.isEmpty {
+            parts.append(words.joined(separator: "、"))
+        }
+        let cleanedContext = contextTexts
+            .map { ActiveContextReader.sanitizeContextText($0, maxLength: 150).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedContext.isEmpty {
+            parts.append(cleanedContext.joined(separator: " "))
+        }
+        guard !parts.isEmpty else { return nil }
+        let combined = String(parts.joined(separator: "\n").prefix(maxTotalChars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return combined.isEmpty ? nil : combined
+    }
+
     public static func makeBailianMultimodalPayload(
         wavData: Data,
-        model: String
+        model: String,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
     ) -> [String: Any] {
         let dataURI = "data:audio/wav;base64,\(wavData.base64EncodedString())"
-        let messages: [[String: Any]] = [
-            [
-                "role": "user",
-                "content": [
-                    [
-                        "type": "input_audio",
-                        "input_audio": ["data": dataURI]
-                    ]
+        var messages: [[String: Any]] = []
+        if let contextText = makeBailianContextText(hotwords: hotwords, contextTexts: contextTexts) {
+            messages.append([
+                "role": "system",
+                "content": contextText
+            ])
+        }
+        messages.append([
+            "role": "user",
+            "content": [
+                [
+                    "type": "input_audio",
+                    "input_audio": ["data": dataURI]
                 ]
             ]
-        ]
+        ])
         return [
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "stream": false,
@@ -131,15 +166,20 @@ public final class HTTPASRClient {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func transcribeBailianMultimodal(wavData: Data, profile: ASRProfile) async throws -> String {
+    private func transcribeBailianMultimodal(
+        wavData: Data,
+        profile: ASRProfile,
+        hotwords: HotwordTable,
+        contextTexts: [String]
+    ) async throws -> String {
         let nativeURL = BailianNativeASR.endpointURL(model: profile.model, baseURL: profile.baseURL)
         guard let url = nativeURL ?? normalizedEndpointURL(base: profile.baseURL, suffix: "/chat/completions") else {
             throw ASRError.invalidEndpoint(profile.baseURL)
         }
 
         let payload = nativeURL != nil
-            ? BailianNativeASR.makePayload(wavData: wavData, model: profile.model)
-            : Self.makeBailianMultimodalPayload(wavData: wavData, model: profile.model)
+            ? BailianNativeASR.makePayload(wavData: wavData, model: profile.model, hotwords: hotwords, contextTexts: contextTexts)
+            : Self.makeBailianMultimodalPayload(wavData: wavData, model: profile.model, hotwords: hotwords, contextTexts: contextTexts)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

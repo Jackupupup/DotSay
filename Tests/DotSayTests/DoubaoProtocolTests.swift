@@ -22,14 +22,60 @@ struct DoubaoProtocolTests {
         #expect(audio?["bits"] as? Int == 16)
         #expect(audio?["channel"] as? Int == 1)
         let request = json?["request"] as? [String: Any]
+        #expect(request?["enable_nonstream"] as? Bool == true)
         #expect(request?["corpus"] == nil)
     }
 
-    @Test func fullClientRequestNeverIncludesCorpusHotwordsContext() throws {
-        let frame = try DoubaoProtocol.makeFullClientRequest(uid: "test-uid")
-        let json = try JSONSerialization.jsonObject(with: frame.subdata(in: 8..<frame.count)) as? [String: Any]
-        let request = json?["request"] as? [String: Any]
-        #expect(request?["corpus"] == nil)
+    @Test func supportsNonstreamOnlyForAsyncEndpoint() {
+        #expect(DoubaoProtocol.supportsNonstream(endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async") == true)
+        #expect(DoubaoProtocol.supportsNonstream(endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/BIGMODEL_ASYNC") == true)
+        #expect(DoubaoProtocol.supportsNonstream(endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel") == false)
+        #expect(DoubaoProtocol.supportsNonstream(endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream") == false)
+    }
+
+    @Test func fullClientRequestEncodesCorpusHotwordsAndDialogContext() throws {
+        let hotwordsOnly = try DoubaoProtocol.makeFullClientRequest(
+            uid: "test-uid",
+            hotwords: ["  Orca ", "orca", "", "worktree"]
+        )
+        let hwJSON = try JSONSerialization.jsonObject(with: hotwordsOnly.subdata(in: 8..<hotwordsOnly.count)) as? [String: Any]
+        let hwReq = try #require(hwJSON?["request"] as? [String: Any])
+        let hwCorpus = try #require(hwReq["corpus"] as? [String: Any])
+        let hwCtxStr = try #require(hwCorpus["context"] as? String)
+        let hwCtx = try #require(JSONSerialization.jsonObject(with: Data(hwCtxStr.utf8)) as? [String: Any])
+        let hwList = try #require(hwCtx["hotwords"] as? [[String: String]])
+        #expect(hwList.map { $0["word"] ?? "" } == ["Orca", "worktree"])
+        #expect(hwCtx["context_type"] == nil)
+
+        let contextOnly = try DoubaoProtocol.makeFullClientRequest(
+            uid: "test-uid",
+            contextTexts: ["步长改成半小时", "柱状图显示有问题", "步长改成半小时"]
+        )
+        let ctxJSON = try JSONSerialization.jsonObject(with: contextOnly.subdata(in: 8..<contextOnly.count)) as? [String: Any]
+        let ctxReq = try #require(ctxJSON?["request"] as? [String: Any])
+        let ctxCorpus = try #require(ctxReq["corpus"] as? [String: Any])
+        let ctxStr = try #require(ctxCorpus["context"] as? String)
+        let ctxObj = try #require(JSONSerialization.jsonObject(with: Data(ctxStr.utf8)) as? [String: Any])
+        #expect(ctxObj["hotwords"] == nil)
+        #expect(ctxObj["context_type"] as? String == "dialog_ctx")
+        let ctxData = try #require(ctxObj["context_data"] as? [[String: String]])
+        #expect(ctxData.map { $0["text"] ?? "" } == ["步长改成半小时", "柱状图显示有问题"])
+
+        let both = try DoubaoProtocol.makeFullClientRequest(
+            uid: "test-uid",
+            enableNonstream: false,
+            hotwords: ["DotSay", "Orca"],
+            contextTexts: ["刚才在修语音识别"]
+        )
+        let bothJSON = try JSONSerialization.jsonObject(with: both.subdata(in: 8..<both.count)) as? [String: Any]
+        let bothReq = try #require(bothJSON?["request"] as? [String: Any])
+        #expect(bothReq["enable_nonstream"] as? Bool == false)
+        let bothCorpus = try #require(bothReq["corpus"] as? [String: Any])
+        let bothCtxStr = try #require(bothCorpus["context"] as? String)
+        let bothCtx = try #require(JSONSerialization.jsonObject(with: Data(bothCtxStr.utf8)) as? [String: Any])
+        #expect((bothCtx["hotwords"] as? [[String: String]])?.map { $0["word"] ?? "" } == ["DotSay", "Orca"])
+        #expect(bothCtx["context_type"] as? String == "dialog_ctx")
+        #expect((bothCtx["context_data"] as? [[String: String]])?.map { $0["text"] ?? "" } == ["刚才在修语音识别"])
     }
 
     private final class MockTransportBox: @unchecked Sendable {

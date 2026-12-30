@@ -287,7 +287,7 @@ struct FailoverTests {
         }
     }
 
-    @Test func bailianMultimodalPayloadCarriesOnlyAudioAndNoHotwordPrompt() {
+    @Test func bailianMultimodalPayloadCarriesOnlyAudioWhenNoContextAndSystemContextOtherwise() {
         let wav = WAVEncoder.encodePCM16kMono(Data(count: 320))
         let payload = HTTPASRClient.makeBailianMultimodalPayload(
             wavData: wav,
@@ -297,6 +297,24 @@ struct FailoverTests {
         #expect(msgs.count == 1)
         #expect(msgs[0]["role"] as? String == "user")
         #expect(msgs[0]["content"] is [[String: Any]])
+        #expect(payload["asr_options"] == nil)
+
+        let table = HotwordTable(entries: [HotwordEntry(word: "Orca", aliases: ["ORC"]), HotwordEntry(word: "worktree")])
+        let payloadWithContext = HTTPASRClient.makeBailianMultimodalPayload(
+            wavData: wav,
+            model: "qwen3-asr-flash",
+            hotwords: table,
+            contextTexts: ["刚才讨论论文大纲"]
+        )
+        let ctxMsgs = payloadWithContext["messages"] as? [[String: Any]] ?? []
+        #expect(ctxMsgs.count == 2)
+        #expect(ctxMsgs[0]["role"] as? String == "system")
+        let sysContent = ctxMsgs[0]["content"] as? String ?? ""
+        #expect(sysContent.contains("Orca、worktree"))
+        #expect(sysContent.contains("刚才讨论论文大纲"))
+        #expect(!sysContent.contains("常见误识"))
+        #expect(ctxMsgs[1]["role"] as? String == "user")
+        #expect(payloadWithContext["asr_options"] == nil)
     }
 
     @Test func llmStaticSystemPromptStaysIdenticalAcrossContextForPrefixCache() async {

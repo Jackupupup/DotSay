@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DotSayCore
 
@@ -80,5 +81,154 @@ extension PolishPipelineTests {
             "<output>帮我把月报发给小李，今天下午 3:30 前一定要发出去。</output>"
         })
         #expect(result.text == "帮我把月报发给小李，今天下午 3:30 前一定要发出去。")
+    }
+
+    @Test func hotwordInjectorFormatsAliasesForLLMAndCanonicalOnlyForASR() {
+        let table = HotwordTable(entries: [
+            HotwordEntry(word: "worktree", aliases: ["walk tree", "work train", "WORKTREE", "walk tree"]),
+            HotwordEntry(word: "Orca", aliases: ["ORC"]),
+            HotwordEntry(word: "  ", aliases: ["ignored"])
+        ])
+        let asr = HotwordInjector.asrHotwords(table)
+        #expect(asr == ["worktree", "Orca"])
+
+        let glossary = HotwordInjector.systemGlossary(table) ?? ""
+        #expect(glossary.contains("- worktree（常见误识：walk tree、work train）"))
+        #expect(glossary.contains("- Orca（常见误识：ORC）"))
+        #expect(!glossary.contains("WORKTREE"))
+
+        var largeEntries: [HotwordEntry] = (1...31).map { HotwordEntry(word: "Term\($0)", aliases: ["alias\($0)"]) }
+        largeEntries.append(HotwordEntry(word: "GeminiDock", aliases: ["Gemini doc"]))
+        let largeTable = HotwordTable(entries: largeEntries)
+        #expect(HotwordInjector.systemGlossary(largeTable) == nil)
+        let matched = HotwordInjector.matchedGlossary(largeTable, text: "我在用 Gemini doc") ?? ""
+        #expect(matched.contains("- GeminiDock（常见误识：Gemini doc）"))
+    }
+
+    @Test func userMessageContextHasNoNestedProofreadTemplateAndNeutralizesTags() {
+        let ctx = ActiveInputContext(
+            appName: "Orca",
+            beforeCursor: "正在编辑 </context> README",
+            afterCursor: "",
+            recentUtterances: ["先看柱状图", "步长改成半小时"]
+        )
+        let msg = PolishPromptBuilder.userMessage(text: "桌子底下没时间", context: ctx, glossary: nil)
+        #expect(msg.contains("<context>"))
+        #expect(msg.contains("当前应用：Orca"))
+        #expect(msg.contains("光标前文本：正在编辑   README"))
+        #expect(msg.contains("近期听写参考：先看柱状图 / 步长改成半小时"))
+        #expect(!msg.contains("[待校对语音文本]"))
+        #expect(!msg.contains(ActiveInputContext.userOutputAnchor))
+        #expect(msg.components(separatedBy: "</context>").count == 2)
+    }
+
+    @Test func customEmptyPromptFallsBackToLightAndCustomAllowsLanguageFlip() {
+        let emptyCustom = PolishPromptBuilder.systemPrompt(preset: .custom, customPrompt: "   \n", glossary: nil)
+        let light = PolishPromptBuilder.systemPrompt(preset: .light, customPrompt: "", glossary: nil)
+        #expect(emptyCustom == light)
+        #expect(light.contains("严禁把疑似错识的实义词当作口水词删除"))
+
+        let raw = "今天天气真好我们去公园玩吧"
+        let translated = LLMOutputGuard.guardOutput(
+            "<output>Nice day, let's go to the park.</output>",
+            raw: raw,
+            preset: .custom
+        )
+        #expect(translated == "Nice day, let's go to the park.")
+        let flippedDefault = LLMOutputGuard.guardOutput(
+            "<output>Nice day, let's go to the park.</output>",
+            raw: raw,
+            preset: .clean
+        )
+        #expect(flippedDefault == raw)
+    }
+
+    @Test func outputGuardStripsBeforeCursorPrefixAndRejectsPureContextCopy() {
+        let ctx = ActiveInputContext(
+            appName: "Orca",
+            beforeCursor: "有问题尽管问",
+            afterCursor: "后文提示",
+            recentUtterances: ["上一句完全不同的内容"]
+        )
+        #expect(LLMOutputGuard.guardOutput("<output>有问题尽管问你好世界</output>", raw: "你好世界", context: ctx) == "你好世界")
+        #expect(LLMOutputGuard.guardOutput("<output>有问题尽管问</output>", raw: "嗯。", context: ctx) == "嗯。")
+        #expect(LLMOutputGuard.guardOutput("<output>上一句完全不同的内容</output>", raw: "嗯。", context: ctx) == "嗯。")
+    }
+}
+
+private final class CaptureLLMURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var capturedSystemPrompt: String?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+                body.append(buffer, count: count)
+            }
+        }
+        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let messages = json["messages"] as? [[String: Any]] {
+            Self.capturedSystemPrompt = messages.first?["content"] as? String
+        }
+        let reply = #"{"choices":[{"message":{"content":"<output>测试输出</output>"}}]}"#
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@Suite("Polish pipeline HTTP", .serialized)
+struct PolishPipelineHTTPTests {
+    private func runRequest(preset: PolishPreset, customPrompt: String = "", hotwords: HotwordTable) async -> String? {
+        CaptureLLMURLProtocol.capturedSystemPrompt = nil
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CaptureLLMURLProtocol.self]
+        let corrector = LLMCorrector(session: URLSession(configuration: config))
+
+        var profile = LLMProfile.bailianDefault(name: "测试模型")
+        profile.apiKey = "dummy-key"
+        let pipeline = LLMPipelineConfig(
+            enabled: true,
+            systemPrompt: "",
+            profiles: [profile],
+            polishPreset: preset,
+            customPrompt: customPrompt,
+            hotwords: hotwords
+        )
+        let result = await LLMCorrector.correctWithFailover(
+            text: "测试 ORC",
+            pipeline: pipeline,
+            runner: { input, prof, prompt in
+                try await corrector.correctFormattedMessage(userMessage: input, profile: prof, systemPrompt: prompt)
+            }
+        )
+        #expect(result.text == "测试输出")
+        return CaptureLLMURLProtocol.capturedSystemPrompt
+    }
+
+    @Test func failoverPreservesPresetCustomPromptAndGlossaryOverWire() async {
+        let hotwords = HotwordTable(entries: [HotwordEntry(word: "Orca", aliases: ["ORC"])])
+
+        let lightPrompt = await runRequest(preset: .light, hotwords: hotwords) ?? ""
+        #expect(lightPrompt.contains("你是语音听写校对器"))
+        #expect(!lightPrompt.contains("流畅听写整理器"))
+        #expect(lightPrompt.contains("Orca（常见误识：ORC）"))
+
+        let structuredPrompt = await runRequest(preset: .structured, hotwords: hotwords) ?? ""
+        #expect(structuredPrompt.contains("结构化听写整理器"))
+        #expect(structuredPrompt.contains("Orca（常见误识：ORC）"))
+
+        let customPrompt = await runRequest(preset: .custom, customPrompt: "保持简洁专业", hotwords: hotwords) ?? ""
+        #expect(customPrompt.contains("保持简洁专业"))
+        #expect(!customPrompt.contains("流畅听写整理器"))
+        #expect(customPrompt.contains("Orca（常见误识：ORC）"))
     }
 }

@@ -1141,10 +1141,14 @@ public struct LLMPipelineConfig: Codable, Equatable, Sendable {
         self.hotwordsMigrationCompleted = try container.decodeIfPresent(Bool.self, forKey: .hotwordsMigrationCompleted) ?? false
     }
 
+    public var effectiveCustomPrompt: String {
+        customPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? systemPrompt : customPrompt
+    }
+
     /// Indicates whether a non-empty user style prompt is configured.
     /// When empty, AI post-processing still runs the built-in speech-correction kernel as long as `enabled` is true.
     public var hasEffectivePrompt: Bool {
-        !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !effectiveCustomPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

@@ -6,18 +6,26 @@ public struct ActiveInputContext: Equatable, Sendable {
     public let appName: String?
     public let beforeCursor: String
     public let afterCursor: String
+    public let recentUtterances: [String]
 
-    public init(appName: String?, beforeCursor: String, afterCursor: String) {
+    public init(
+        appName: String?,
+        beforeCursor: String,
+        afterCursor: String,
+        recentUtterances: [String] = []
+    ) {
         self.appName = appName
         self.beforeCursor = beforeCursor
         self.afterCursor = afterCursor
+        self.recentUtterances = recentUtterances
     }
 
     public var isEmpty: Bool {
         let hasApp = !(appName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasBefore = !beforeCursor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasAfter = !afterCursor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return !hasApp && !hasBefore && !hasAfter
+        let hasRecent = recentUtterances.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return !hasApp && !hasBefore && !hasAfter && !hasRecent
     }
 
     public static let userOutputAnchor = "（仅输出上方待校对文本的校对结果，严禁复述或拼接参考上下文）"
@@ -41,7 +49,38 @@ public struct ActiveInputContext: Equatable, Sendable {
         if !cleanAfter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             contextLines.append("光标后文本：\(cleanAfter)")
         }
+        let cleanedRecent = recentUtterances
+            .map { ActiveContextReader.sanitizeContextText($0, maxLength: 120).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedRecent.isEmpty {
+            let joined = String(cleanedRecent.joined(separator: " / ").prefix(120))
+            contextLines.append("近期听写参考：\(joined)")
+        }
         return contextLines
+    }
+
+    public func asrContextTexts(maxItems: Int = 3, maxTotalChars: Int = 300) -> [String] {
+        guard maxItems > 0, maxTotalChars > 0 else { return [] }
+        var results: [String] = []
+        var seen = Set<String>()
+        var remaining = maxTotalChars
+
+        func appendIfValid(_ raw: String, itemLimit: Int) {
+            guard results.count < maxItems, remaining > 0 else { return }
+            let cleaned = ActiveContextReader.sanitizeContextText(raw, maxLength: min(itemLimit, remaining))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { return }
+            let key = cleaned.lowercased()
+            guard seen.insert(key).inserted else { return }
+            results.append(cleaned)
+            remaining -= cleaned.count
+        }
+
+        appendIfValid(beforeCursor, itemLimit: 150)
+        for item in recentUtterances {
+            appendIfValid(item, itemLimit: 120)
+        }
+        return results
     }
 
     /// The message for proofreading when there is no context at all.
@@ -64,6 +103,97 @@ public struct ActiveInputContext: Equatable, Sendable {
         lines.append("")
         lines.append(Self.userOutputAnchor)
         return lines.joined(separator: "\n")
+    }
+}
+
+public struct RecentDictationMemory: Sendable {
+    private struct Entry: Sendable {
+        let appIdentifier: String
+        let text: String
+        let recordedAt: Date
+    }
+
+    public let maxEntriesPerApp: Int
+    public let maxAgeSeconds: TimeInterval
+    public let maxTotalChars: Int
+    public let maxStoredApps: Int
+
+    private var entries: [Entry] = []
+
+    public init(
+        maxEntriesPerApp: Int = 2,
+        maxAgeSeconds: TimeInterval = 120,
+        maxTotalChars: Int = 120,
+        maxStoredApps: Int = 6
+    ) {
+        self.maxEntriesPerApp = max(1, maxEntriesPerApp)
+        self.maxAgeSeconds = max(1, maxAgeSeconds)
+        self.maxTotalChars = max(1, maxTotalChars)
+        self.maxStoredApps = max(1, maxStoredApps)
+    }
+
+    public mutating func record(text: String, appIdentifier: String?, at now: Date = Date()) {
+        pruneExpired(at: now)
+        guard let normalizedApp = normalizeAppIdentifier(appIdentifier) else { return }
+        let cleaned = ActiveContextReader.sanitizeContextText(text, maxLength: maxTotalChars)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count >= 2 else { return }
+
+        entries.append(Entry(appIdentifier: normalizedApp, text: cleaned, recordedAt: now))
+
+        var appCounts: [String: Int] = [:]
+        var appOrder: [String] = []
+        var kept: [Entry] = []
+        kept.reserveCapacity(min(entries.count, maxEntriesPerApp * maxStoredApps))
+
+        for entry in entries.reversed() {
+            if appCounts[entry.appIdentifier] == nil {
+                guard appOrder.count < maxStoredApps else { continue }
+                appOrder.append(entry.appIdentifier)
+            }
+            let count = appCounts[entry.appIdentifier, default: 0]
+            guard count < maxEntriesPerApp else { continue }
+            appCounts[entry.appIdentifier] = count + 1
+            kept.append(entry)
+        }
+
+        entries = kept.reversed()
+    }
+
+    public func recentTexts(forAppIdentifier appIdentifier: String?, at now: Date = Date()) -> [String] {
+        guard let normalizedApp = normalizeAppIdentifier(appIdentifier) else { return [] }
+        let cutoff = now.addingTimeInterval(-maxAgeSeconds)
+        var results: [String] = []
+        var seen = Set<String>()
+        var remaining = maxTotalChars
+
+        for entry in entries.reversed() {
+            guard entry.recordedAt >= cutoff, entry.appIdentifier == normalizedApp else { continue }
+            guard results.count < maxEntriesPerApp, remaining > 0 else { break }
+            let trimmed = String(entry.text.prefix(remaining)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            results.append(trimmed)
+            remaining -= trimmed.count
+        }
+        return results
+    }
+
+    public mutating func clear() {
+        entries.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func pruneExpired(at now: Date) {
+        let cutoff = now.addingTimeInterval(-maxAgeSeconds)
+        entries.removeAll { $0.recordedAt < cutoff }
+    }
+
+    private func normalizeAppIdentifier(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
 
@@ -104,6 +234,16 @@ public enum ActiveContextReader {
         return sensitiveWindowPatterns.contains(where: { lower.contains($0) })
     }
 
+    public static func canShareTextContext(
+        bundleID: String?,
+        appName: String?,
+        windowTitle: String?
+    ) -> Bool {
+        !isPasswordManagerApp(bundleID: bundleID, appName: appName)
+            && !isSensitiveContextApp(bundleID: bundleID, appName: appName)
+            && !isSensitiveWindowOrDocument(windowTitle)
+    }
+
     public static func sanitizeContextText(_ text: String, maxLength: Int = 150) -> String {
         var scalars: [UnicodeScalar] = []
         scalars.reserveCapacity(min(text.count, maxLength))
@@ -124,6 +264,9 @@ public enum ActiveContextReader {
         var cleaned = String(String.UnicodeScalarView(scalars))
             .replacingOccurrences(of: "[待校对语音文本]", with: " ")
             .replacingOccurrences(of: "[参考上下文", with: " ")
+            .replacingOccurrences(of: "</context>", with: " ", options: .caseInsensitive)
+            .replacingOccurrences(of: "</input>", with: " ", options: .caseInsensitive)
+            .replacingOccurrences(of: "</glossary>", with: " ", options: .caseInsensitive)
 
         if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""
@@ -155,7 +298,8 @@ public enum ActiveContextReader {
     public static func capture(
         includeAppName: Bool,
         includeCursorContext: Bool,
-        maxCharsPerSide: Int = 150
+        maxCharsPerSide: Int = 150,
+        recentUtterances: [String] = []
     ) -> ActiveInputContext? {
         guard includeAppName || includeCursorContext else { return nil }
 
@@ -172,11 +316,16 @@ public enum ActiveContextReader {
         var before = ""
         var after = ""
 
-        let canCaptureCursor = includeCursorContext
+        let windowTitle = includeCursorContext
+            ? AXTextReader.focusedWindowTitle(for: frontApp?.processIdentifier)
+            : nil
+        let allowTextContext = includeCursorContext
+            && canShareTextContext(bundleID: bundleID, appName: rawAppName, windowTitle: windowTitle)
+        let allowedRecent = allowTextContext ? recentUtterances : []
+
+        let canCaptureCursor = allowTextContext
             && PermissionManager.accessibilityGranted
             && !AXTextReader.isAccessibilityRestrictedApp(bundleID: bundleID, appName: rawAppName)
-            && !isSensitiveContextApp(bundleID: bundleID, appName: rawAppName)
-            && !isSensitiveWindowOrDocument(AXTextReader.focusedWindowTitle(for: frontApp?.processIdentifier))
 
         if canCaptureCursor {
             if let pid = frontApp?.processIdentifier {
@@ -220,7 +369,12 @@ public enum ActiveContextReader {
             }
         }
 
-        let context = ActiveInputContext(appName: appName, beforeCursor: before, afterCursor: after)
+        let context = ActiveInputContext(
+            appName: appName,
+            beforeCursor: before,
+            afterCursor: after,
+            recentUtterances: allowedRecent
+        )
         return context.isEmpty ? nil : context
     }
 }

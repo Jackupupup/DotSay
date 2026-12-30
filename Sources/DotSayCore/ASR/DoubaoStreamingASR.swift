@@ -30,6 +30,14 @@ public enum DoubaoProtocol {
     public static let compressionNone: UInt8 = 0x0
     public static let compressionGzip: UInt8 = 0x1
 
+    public static func supportsNonstream(endpoint: String) -> Bool {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let path = URL(string: trimmed)?.path.lowercased() else {
+            return false
+        }
+        return path.contains("bigmodel_async")
+    }
+
     public static func makeFullClientRequest(
         uid: String = "dotsay",
         modelName: String = "bigmodel",
@@ -37,15 +45,36 @@ public enum DoubaoProtocol {
         enablePunctuation: Bool = true,
         showUtterances: Bool = true,
         resultType: String = "full",
+        enableNonstream: Bool = true,
+        hotwords: [String] = [],
+        contextTexts: [String] = [],
         useGzip: Bool = false
     ) throws -> Data {
-        let requestBody: [String: Any] = [
+        var requestBody: [String: Any] = [
             "model_name": modelName,
             "enable_itn": enableITN,
             "enable_punc": enablePunctuation,
+            "enable_nonstream": enableNonstream,
             "show_utterances": showUtterances,
             "result_type": resultType
         ]
+
+        let sanitizedHotwords = sanitizeHotwords(hotwords)
+        let sanitizedContextTexts = sanitizeContextTexts(contextTexts)
+        if !sanitizedHotwords.isEmpty || !sanitizedContextTexts.isEmpty {
+            var contextObj: [String: Any] = [:]
+            if !sanitizedHotwords.isEmpty {
+                contextObj["hotwords"] = sanitizedHotwords.map { ["word": $0] }
+            }
+            if !sanitizedContextTexts.isEmpty {
+                contextObj["context_type"] = "dialog_ctx"
+                contextObj["context_data"] = sanitizedContextTexts.map { ["text": $0] }
+            }
+            if let contextData = try? JSONSerialization.data(withJSONObject: contextObj, options: [.sortedKeys]),
+               let contextString = String(data: contextData, encoding: .utf8) {
+                requestBody["corpus"] = ["context": contextString]
+            }
+        }
 
         let body: [String: Any] = [
             "user": ["uid": uid],
@@ -171,6 +200,35 @@ public enum DoubaoProtocol {
 
         let text = extractTranscript(from: obj)
         return .fullResponse(text: text, sequence: sequence, isFinal: isFinal)
+    }
+
+    private static func sanitizeHotwords(_ words: [String], limit: Int = 50) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in words {
+            let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty, word.count <= 40 else { continue }
+            if seen.insert(word.lowercased()).inserted {
+                result.append(word)
+                if result.count >= limit { break }
+            }
+        }
+        return result
+    }
+
+    private static func sanitizeContextTexts(_ texts: [String], maxItems: Int = 3, maxTotalChars: Int = 300) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        var remaining = maxTotalChars
+        for raw in texts {
+            guard result.count < maxItems, remaining > 0 else { break }
+            let cleaned = ActiveContextReader.sanitizeContextText(raw, maxLength: remaining)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, seen.insert(cleaned.lowercased()).inserted else { continue }
+            result.append(cleaned)
+            remaining -= cleaned.count
+        }
+        return result
     }
 
     private static func extractTranscript(from root: [String: Any]) -> String {
@@ -368,6 +426,8 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     }()
 
     private let config: ASRConfig
+    private let hotwords: HotwordTable
+    private let contextTexts: [String]
     let finishTimeoutNanoseconds: UInt64
     private let usesAdaptiveFinishTimeout: Bool
     private let session: URLSession
@@ -384,19 +444,27 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     private var onPartialText: ((String) -> Void)?
     private var finishContinuation: CheckedContinuation<String, Error>?
 
-    public convenience init(profile: ASRProfile) {
+    public convenience init(
+        profile: ASRProfile,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
+    ) {
         let timeoutSeconds = min(max(0.1, profile.timeoutSeconds), 600.0)
         self.init(
             config: profile.toLegacyASRConfig(),
             finishTimeoutNanoseconds: UInt64(timeoutSeconds * 1_000_000_000),
-            usesAdaptiveFinishTimeout: true
+            usesAdaptiveFinishTimeout: true,
+            hotwords: hotwords,
+            contextTexts: contextTexts
         )
     }
 
     /// Replays already-recorded 16kHz PCM audio through Doubao streaming ASR (used for fallback backups).
     public static func transcribeBufferedPCM(
         _ pcmData: Data,
-        profile: ASRProfile
+        profile: ASRProfile,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
     ) async throws -> String {
         guard !pcmData.isEmpty else { return "" }
         let durationSeconds = Double(pcmData.count) / 32_000.0
@@ -404,7 +472,9 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
         let session = DoubaoStreamingASRSession(
             config: profile.toLegacyASRConfig(),
             finishTimeoutNanoseconds: UInt64(timeoutSeconds * 1_000_000_000),
-            usesAdaptiveFinishTimeout: false
+            usesAdaptiveFinishTimeout: false,
+            hotwords: hotwords,
+            contextTexts: contextTexts
         )
         session.start(onPartialText: { _ in })
 
@@ -422,11 +492,15 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
     public init(
         config: ASRConfig,
         finishTimeoutNanoseconds: UInt64 = 6_000_000_000,
-        usesAdaptiveFinishTimeout: Bool = false
+        usesAdaptiveFinishTimeout: Bool = false,
+        hotwords: HotwordTable = HotwordTable(),
+        contextTexts: [String] = []
     ) {
         self.config = config
         self.finishTimeoutNanoseconds = finishTimeoutNanoseconds
         self.usesAdaptiveFinishTimeout = usesAdaptiveFinishTimeout
+        self.hotwords = hotwords
+        self.contextTexts = contextTexts
         self.session = Self.sharedSession
     }
 
@@ -454,7 +528,11 @@ public final class DoubaoStreamingASRSession: StreamingASRSession, @unchecked Se
 
         let initFrame: Data
         do {
-            initFrame = try DoubaoProtocol.makeFullClientRequest()
+            initFrame = try DoubaoProtocol.makeFullClientRequest(
+                enableNonstream: DoubaoProtocol.supportsNonstream(endpoint: endpointString),
+                hotwords: HotwordInjector.asrHotwords(hotwords),
+                contextTexts: contextTexts
+            )
         } catch {
             fail(with: ASRError.connectionFailed(error.localizedDescription))
             return

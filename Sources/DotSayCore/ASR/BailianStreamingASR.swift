@@ -20,7 +20,8 @@ public enum BailianProtocol {
 
     public static func realtimeSessionUpdate(model: String, hotwords: HotwordTable) -> Data {
         var session: [String: Any] = ["modalities": ["text"], "input_audio_format": "pcm16", "sample_rate": 16000]
-        if let glossary = HotwordInjector.systemGlossary(hotwords) { session["vocabulary"] = glossary }
+        let words = HotwordInjector.asrHotwords(hotwords)
+        if !words.isEmpty { session["vocabulary"] = words.joined(separator: "\n") }
         return json(["type": "session.update", "session": session])
     }
 
@@ -34,7 +35,8 @@ public enum BailianProtocol {
 
     public static func inferenceTaskStart(taskID: String, model: String, hotwords: HotwordTable) -> Data {
         var parameters: [String: Any] = ["format": "pcm", "sample_rate": 16000]
-        if let glossary = HotwordInjector.systemGlossary(hotwords) { parameters["vocabulary"] = glossary }
+        let words = HotwordInjector.asrHotwords(hotwords)
+        if !words.isEmpty { parameters["vocabulary"] = words.joined(separator: "\n") }
         return json(["header": ["action": "run-task", "task_id": taskID], "payload": ["model": model, "parameters": parameters]])
     }
 
@@ -155,8 +157,12 @@ public final class BailianStreamingASRSession: StreamingASRSession {
         task = nil
     }
 
-    public static func transcribeBufferedPCM(_ pcm: Data, profile: ASRProfile) async throws -> String {
-        let session = BailianStreamingASRSession(profile: profile)
+    public static func transcribeBufferedPCM(
+        _ pcm: Data,
+        profile: ASRProfile,
+        hotwords: HotwordTable = HotwordTable()
+    ) async throws -> String {
+        let session = BailianStreamingASRSession(profile: profile, hotwords: hotwords)
         session.start(onPartialText: { _ in })
         return try await session.finish(finalPCM: pcm)
     }

@@ -44,6 +44,8 @@ public final class DictationCoordinator: ObservableObject {
     private var diagnosticSession = UUID()
     private var recordingStartedAt: Date?
     private var pendingContext: ActiveInputContext?
+    private var pendingContextAppIdentifier: String?
+    private var recentDictationMemory = RecentDictationMemory()
     private var lastRecordedAudio: RecordedAudioSnapshot?
     private var permissionRecoveryTimer: Timer?
     private var duckingDelayTask: Task<Void, Never>?
@@ -275,6 +277,7 @@ public final class DictationCoordinator: ObservableObject {
         if audioPolicy.shouldAbortAsOccupied {
             DiagnosticLogStore.shared.record("recording_blocked", session: diagnosticSession, ["reason": "microphone_occupied"])
             pendingContext = nil
+            pendingContextAppIdentifier = nil
             isCallCoexistenceSession = false
             stateMachine.reset()
             inputMonitor.setBusy(false)
@@ -287,14 +290,26 @@ public final class DictationCoordinator: ObservableObject {
             return
         }
 
-        if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if let frontPID = frontApp?.processIdentifier {
             AXTextReader.enableEnhancedAccessibilityIfNeeded(pid: frontPID)
         }
-        let willUseLLM = configStore.config.llmPipeline.enabled
-            && configStore.config.llmPipeline.profiles.contains { $0.enabled && $0.hasValidCredentials }
+        let windowTitle = behavior.includeCursorContext
+            ? AXTextReader.focusedWindowTitle(for: frontApp?.processIdentifier)
+            : nil
+        let canShareContext = behavior.includeCursorContext
+            && ActiveContextReader.canShareTextContext(
+                bundleID: frontApp?.bundleIdentifier,
+                appName: frontApp?.localizedName,
+                windowTitle: windowTitle
+            )
+        let appIdentifier = canShareContext ? (frontApp?.bundleIdentifier ?? frontApp?.localizedName) : nil
+        let recentTexts = appIdentifier.map { recentDictationMemory.recentTexts(forAppIdentifier: $0) } ?? []
+        pendingContextAppIdentifier = appIdentifier
         pendingContext = ActiveContextReader.capture(
             includeAppName: behavior.includeAppContext,
-            includeCursorContext: willUseLLM && behavior.includeCursorContext
+            includeCursorContext: behavior.includeCursorContext,
+            recentUtterances: recentTexts
         )
 
         inputMonitor.setBusy(true)
@@ -332,10 +347,18 @@ public final class DictationCoordinator: ObservableObject {
         var streamingSession: StreamingASRSession?
         if let primary = configStore.config.primaryASRProfile {
             let session: StreamingASRSession?
+            let asrContext = pendingContext?.asrContextTexts() ?? []
             switch primary.kind {
-            case .doubaoStreaming: session = DoubaoStreamingASRSession(profile: primary)
-            case .bailianRealtimeWS, .bailianInferenceWS: session = BailianStreamingASRSession(profile: primary, hotwords: configStore.config.llmPipeline.hotwords)
-            default: session = nil
+            case .doubaoStreaming:
+                session = DoubaoStreamingASRSession(
+                    profile: primary,
+                    hotwords: configStore.config.llmPipeline.hotwords,
+                    contextTexts: asrContext
+                )
+            case .bailianRealtimeWS, .bailianInferenceWS:
+                session = BailianStreamingASRSession(profile: primary, hotwords: configStore.config.llmPipeline.hotwords)
+            default:
+                session = nil
             }
             if let session {
                 session.start { [weak self] partial in self?.hudController.updatePartialText(partial) }
@@ -377,6 +400,7 @@ public final class DictationCoordinator: ObservableObject {
             duckingDelayTask?.cancel()
             duckingDelayTask = nil
             pendingContext = nil
+            pendingContextAppIdentifier = nil
             isCallCoexistenceSession = false
             audioDucker.restore()
             streamingSession?.cancel()
@@ -432,6 +456,7 @@ public final class DictationCoordinator: ObservableObject {
             activeASRSession?.cancel()
             activeASRSession = nil
             pendingContext = nil
+            pendingContextAppIdentifier = nil
             stateMachine.completeProcessing()
             inputMonitor.setBusy(false)
             hudController.hide()
@@ -463,6 +488,8 @@ public final class DictationCoordinator: ObservableObject {
             _ = ()
             let capturedContext = self.pendingContext
             self.pendingContext = nil
+            let contextAppIdentifier = self.pendingContextAppIdentifier
+            self.pendingContextAppIdentifier = nil
 
             if !fullPCM.isEmpty && hadNonZeroAudio {
                 self.lastRecordedAudio = RecordedAudioSnapshot(
@@ -512,6 +539,7 @@ public final class DictationCoordinator: ObservableObject {
                 remainingPCM: remainingPCM,
                 streamingSession: streamingSession,
                 capturedContext: capturedContext,
+                contextAppIdentifier: contextAppIdentifier,
                 stopTimestamp: stopTimestamp,
                 requireProcessingState: true
             )
@@ -550,6 +578,7 @@ public final class DictationCoordinator: ObservableObject {
                 remainingPCM: Data(),
                 streamingSession: nil,
                 capturedContext: latest.context,
+                contextAppIdentifier: nil,
                 stopTimestamp: Date(),
                 requireProcessingState: true
             )
@@ -561,6 +590,7 @@ public final class DictationCoordinator: ObservableObject {
         remainingPCM: Data,
         streamingSession: StreamingASRSession?,
         capturedContext: ActiveInputContext?,
+        contextAppIdentifier: String?,
         stopTimestamp: Date,
         requireProcessingState: Bool
     ) async {
@@ -574,6 +604,8 @@ public final class DictationCoordinator: ObservableObject {
                 fullPCM: fullPCM,
                 remainingPCM: remainingPCM,
                 primaryStreamingSession: streamingSession,
+                hotwords: cfg.llmPipeline.hotwords,
+                contextTexts: capturedContext?.asrContextTexts() ?? [],
                 onSwitchingProvider: { [weak self] backupName in
                     Task { @MainActor [weak self] in
                         self?.statusText = "切换 \(backupName)…"
@@ -703,6 +735,9 @@ public final class DictationCoordinator: ObservableObject {
                     llmModelName: usedLLMProviderName,
                     copiedOnly: didCopyOnly
                 ))
+                if cfg.behavior.includeCursorContext, let contextAppIdentifier {
+                    self.recentDictationMemory.record(text: finalText, appIdentifier: contextAppIdentifier)
+                }
             }
 
             guard !Task.isCancelled, self.diagnosticSession == session,
@@ -769,6 +804,7 @@ public final class DictationCoordinator: ObservableObject {
         let fullPCM = takeRecordedPCM(tail: tailPCM)
         let capturedContext = pendingContext
         pendingContext = nil
+        pendingContextAppIdentifier = nil
         activeASRSession?.cancel()
         activeASRSession = nil
         audioDucker.restore()
@@ -819,6 +855,7 @@ public final class DictationCoordinator: ObservableObject {
         activeASRSession?.cancel()
         activeASRSession = nil
         pendingContext = nil
+        pendingContextAppIdentifier = nil
         stateMachine.reset()
         inputMonitor.setBusy(false)
         recordingStartedAt = nil

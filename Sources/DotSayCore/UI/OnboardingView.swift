@@ -129,7 +129,11 @@ public struct OnboardingView: View {
         .sheet(item: $vm.editingLLM) { req in
             LLMProfileEditorSheet(
                 profile: req.profile,
-                systemPrompt: store.config.llmPipeline.systemPrompt,
+                systemPrompt: PolishPromptBuilder.systemPrompt(
+                    preset: store.config.llmPipeline.polishPreset,
+                    customPrompt: store.config.llmPipeline.effectiveCustomPrompt,
+                    glossary: HotwordInjector.systemGlossary(store.config.llmPipeline.hotwords)
+                ),
                 isNew: req.isNew,
                 onSave: { saved in
                     store.update { cfg in

@@ -313,7 +313,7 @@ public struct SettingsView: View {
         .sheet(item: $vm.editingLLM) { req in
             LLMProfileEditorSheet(
                 profile: req.profile,
-                systemPrompt: store.config.llmPipeline.systemPrompt,
+                systemPrompt: effectiveLLMSystemPrompt,
                 isNew: req.isNew,
                 onSave: { saved in
                     store.update { cfg in
@@ -563,20 +563,28 @@ public struct SettingsView: View {
                                 .font(.callout)
                             Spacer()
                             Button("清空") {
-                                store.update { $0.llmPipeline.systemPrompt = "" }
+                                store.update { cfg in
+                                    cfg.customPrompt = ""
+                                    cfg.llmPipeline.customPrompt = ""
+                                    cfg.llmPipeline.systemPrompt = ""
+                                }
                             }
                             .controlSize(.small)
                             .disabled(!store.config.llmPipeline.hasEffectivePrompt)
 
                             Button("恢复默认") {
-                                store.update { $0.llmPipeline.systemPrompt = LLMConfig.defaultSystemPrompt }
+                                store.update { cfg in
+                                    cfg.customPrompt = LLMConfig.defaultSystemPrompt
+                                    cfg.llmPipeline.customPrompt = LLMConfig.defaultSystemPrompt
+                                    cfg.llmPipeline.systemPrompt = ""
+                                }
                             }
                             .controlSize(.small)
-                            .disabled(store.config.llmPipeline.systemPrompt == LLMConfig.defaultSystemPrompt)
+                            .disabled(store.config.llmPipeline.effectiveCustomPrompt == LLMConfig.defaultSystemPrompt)
                         }
 
                         ZStack(alignment: .topLeading) {
-                            TextEditor(text: binding(\.llmPipeline.systemPrompt))
+                            TextEditor(text: customPromptBinding)
                                 .font(.callout)
                                 .hideScrollContentBackgroundIfAvailable()
                                 .frame(height: 84)
@@ -590,8 +598,8 @@ public struct SettingsView: View {
                                         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
                                 )
 
-                            if store.config.llmPipeline.systemPrompt.isEmpty {
-                                Text("留空则仅运行底层纠错；填写后将叠加自定义风格。")
+                            if store.config.llmPipeline.effectiveCustomPrompt.isEmpty {
+                                Text("留空则仅运行基础纠错；填写后将使用自定义提示词。")
                                     .font(.callout)
                                     .foregroundStyle(.tertiary)
                                     .padding(.horizontal, 9)
@@ -764,6 +772,27 @@ public struct SettingsView: View {
                     : "用于纠错与润色；双击列表行或点击「编辑…」修改配置。"
             )
         }
+    }
+
+    private var effectiveLLMSystemPrompt: String {
+        PolishPromptBuilder.systemPrompt(
+            preset: store.config.llmPipeline.polishPreset,
+            customPrompt: store.config.llmPipeline.effectiveCustomPrompt,
+            glossary: HotwordInjector.systemGlossary(store.config.llmPipeline.hotwords)
+        )
+    }
+
+    private var customPromptBinding: Binding<String> {
+        Binding(
+            get: { store.config.llmPipeline.effectiveCustomPrompt },
+            set: { value in
+                store.update { cfg in
+                    cfg.customPrompt = value
+                    cfg.llmPipeline.customPrompt = value
+                    cfg.llmPipeline.systemPrompt = ""
+                }
+            }
+        )
     }
 
     private var hotwordTextBinding: Binding<String> {

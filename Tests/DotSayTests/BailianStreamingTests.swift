@@ -11,9 +11,11 @@ struct BailianStreamingTests {
     }
 
     @Test func realtimeFramesContainRequiredEventsAndAudio() throws {
-        let table = HotwordTable(entries: [HotwordEntry(word: "DotSay")])
+        let table = HotwordTable(entries: [HotwordEntry(word: "DotSay", aliases: ["豆塞"]), HotwordEntry(word: "Orca", aliases: ["ORC"])])
         let update = try #require(String(data: BailianProtocol.realtimeSessionUpdate(model: "qwen3-asr-flash-realtime", hotwords: table), encoding: .utf8))
         #expect(update.contains("session.update"))
+        #expect(update.contains("DotSay\\nOrca"))
+        #expect(!update.contains("常见误识"))
         let append = try #require(String(data: BailianProtocol.realtimeAudioAppend(Data([1, 2, 3])), encoding: .utf8))
         #expect(append.contains("input_audio_buffer.append"))
         #expect(append.contains("AQID"))
@@ -21,9 +23,12 @@ struct BailianStreamingTests {
     }
 
     @Test func inferenceFramesUseRunTaskAndFinishTask() throws {
-        let start = try #require(String(data: BailianProtocol.inferenceTaskStart(taskID: "task", model: "fun-asr-realtime", hotwords: HotwordTable()), encoding: .utf8))
+        let table = HotwordTable(entries: [HotwordEntry(word: "worktree", aliases: ["walk tree"])])
+        let start = try #require(String(data: BailianProtocol.inferenceTaskStart(taskID: "task", model: "fun-asr-realtime", hotwords: table), encoding: .utf8))
         #expect(start.contains("run-task"))
         #expect(start.contains("fun-asr-realtime"))
+        #expect(start.contains("\"vocabulary\":\"worktree\""))
+        #expect(!start.contains("常见误识"))
         let finish = try #require(String(data: BailianProtocol.inferenceFinish(taskID: "task"), encoding: .utf8))
         #expect(finish.contains("finish-task"))
     }

@@ -140,4 +140,25 @@ struct BailianNativeASRTests {
         let frame = try DoubaoProtocol.makeFullClientRequest()
         #expect(String(decoding: frame, as: UTF8.self).contains("\"enable_itn\":true"))
     }
+
+    @Test func nativePayloadPrependsSystemContextWithoutExtraParameters() {
+        let table = HotwordTable(entries: [HotwordEntry(word: "DotSay", aliases: ["豆塞"])])
+        let payload = BailianNativeASR.makePayload(
+            wavData: WAVEncoder.encodePCM16kMono(Data(count: 320)),
+            model: "qwen-audio-3.1-asr-flash",
+            hotwords: table,
+            contextTexts: ["正在修改语音识别"]
+        )
+        #expect(payload["parameters"] as? [String: String] == ["format": "wav", "sample_rate": "16000"])
+        let input = payload["input"] as? [String: Any]
+        let messages = input?["messages"] as? [[String: Any]] ?? []
+        #expect(messages.count == 2)
+        #expect(messages[0]["role"] as? String == "system")
+        let content = messages[0]["content"] as? [[String: String]] ?? []
+        let text = content.first?["text"] ?? ""
+        #expect(text.contains("DotSay"))
+        #expect(text.contains("正在修改语音识别"))
+        #expect(!text.contains("常见误识"))
+        #expect(messages[1]["role"] as? String == "user")
+    }
 }
