@@ -2,6 +2,16 @@
 
 > 按日期倒序记录实质性开发、重构、测试与发布节点。
 
+## 2026-12-30 · 发布 v0.2.2（构建号 12）
+
+- 版本号统一升级至 `0.2.2`（构建号 `12`）：`Resources/Info.plist`、`AppMetadata.swift`、`scripts/build_dmg.sh`。
+- 包含自 `v0.2.1` 以来的修复与增强（`763abc8`）：
+  - **润色提示词与热词透传修复**：`LLMCorrector` 改为完整透传组装后的 `systemPrompt` 与热词表（不再被 `.clean` / `nil` 覆盖），修复 `SettingsView` 中 `customPrompt` 绑定，并从设置页与引导页正确传递生效提示词。
+  - **上下文防泄漏与防误删护栏**：清理失效的 `replaceAliases` / `sanitizeContextLeak` / `sanitizeOverDeletion` 辅助逻辑；在 `PolishPipeline` 接入光标与近期听写上下文防泄漏及防过度删减约束，并在 `ActiveContextReader` 中转义闭合 XML 标签；移除 `<context>` 中冗余的空提示词包裹，热词别名透传给 LLM、纯净正向词拆分给 ASR。
+  - **ASR 上下文与非流式兜底接入**：豆包 `bigmodel_async` 启用 `enable_nonstream` 并透传热词与对话上下文；百炼流式、原生及 HTTP ASR 客户端统一注入 system 上下文消息；新增遵循隐私规则的内存级同应用 `RecentDictationMemory` 并通过 `ASRFailoverExecutor` 透传上下文。
+  - **测试覆盖**：补充/更新单测与协议级测试。
+- 产物：通用 DMG `DotSay-0.2.2-macOS-Universal.dmg`（`arm64` + `x86_64`，`minos 13.0` / `sdk 27.3`，ad-hoc + Hardened Runtime）。
+
 ## 2026-12-29 · 发布 v0.2.1（构建号 11）
 
 - 版本号统一升级至 `0.2.1`（构建号 `11`）：`Resources/Info.plist`、`AppMetadata.swift`、`scripts/build_dmg.sh`。
