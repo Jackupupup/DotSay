@@ -56,7 +56,7 @@ struct BailianNativeASRTests {
     }
 
     @Test func newModelsUseNativeEndpointWithOneRequest() async throws {
-        for model in ["qwen-audio-3.1-asr-flash", " qwen-audio-3.0-asr-flash ", "fun-asr-flash-2026-06-15"] {
+        for model in ["qwen-audio-4-asr", "qwen-audio-3.1-asr-flash", " qwen-audio-3.0-asr-flash ", "fun-asr-flash-2026-06-15"] {
             #expect(try await transcribe(model: model, reply: Self.nativeReply) == "明天下午2点半开会。")
             #expect(RecordingURLProtocol.requests.count == 1)
             let request = try #require(RecordingURLProtocol.requests.first)
@@ -126,7 +126,7 @@ struct BailianNativeASRTests {
     @Test func everyCatalogASRModelHasBeenReviewed() {
         let reviewed: Set<String> = [
             "volc.seedasr.sauc.duration", "volc.bigasr.sauc.duration", // enable_itn on
-            "qwen-audio-3.1-asr-flash", // native endpoint, written form by default
+            "qwen-audio-4-asr", "qwen-audio-3.1-asr-flash", // native endpoint, written form by default
             "qwen-audio-3.1-asr-flash-streaming", "qwen3-asr-flash-realtime", "fun-asr-realtime",
             "qwen3-asr-flash", // compatible endpoint, ITN left off
             "deepseek-asr" // no ITN parameter

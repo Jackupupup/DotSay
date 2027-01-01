@@ -11,6 +11,7 @@ import Foundation
 enum BailianNativeASR {
     /// Synchronous short-audio models only. `-filetrans` and `-streaming` variants use other protocols.
     private static let models: Set<String> = [
+        "qwen-audio-4-asr",
         "qwen-audio-3.1-asr-flash",
         "qwen-audio-3.0-asr-flash",
         "fun-asr-flash-2026-06-15"
