@@ -2,6 +2,15 @@
 
 > 按日期倒序记录实质性开发、重构、测试与发布节点。
 
+## 2027-01-01 · 发布 v0.2.3（构建号 13）
+
+- 版本号统一升级至 `0.2.3`（构建号 `13`）：`Resources/Info.plist`、`AppMetadata.swift`、`scripts/build_dmg.sh`。
+- 包含自 `v0.2.2` 以来的功能与修复（`ead222a`、`1c108df`、`2475911`）：
+  - **新增百炼模型预设**：`BailianNativeASR` 与 `ProviderCatalog` 支持 `qwen-audio-4-asr` 批量原生接口，并新增 `qwen-audio-4-asr-streaming`、`paraformer-realtime-v2` 流式预设。
+  - **修复百炼流式 ASR WebSocket 协议**：对齐 Realtime 协议（`event_id`、`input_audio_format: "pcm"`、`turn_detection: null`、`session.finish` 与 `transcription.text` + `stash` 解析）和 Inference 双工协议（`streaming: "duplex"`、`task_group`/`task`/`function` 字段、热词权重映射、`output.sentence.text` 解析）；补齐错误事件解析与密钥脱敏、`task-started` 等待与超时/失败传播、音频缓冲与收尾流程。
+  - **测试覆盖**：补充/更新单测与协议测试（169 项 / 21 个套件通过），并经本机实测确认正常。
+- 产物：通用 DMG `DotSay-0.2.3-macOS-Universal.dmg`（`arm64` + `x86_64`，`minos 13.0` / `sdk 27.3`，ad-hoc + Hardened Runtime）。
+
 ## 2026-12-30 · 发布 v0.2.2（构建号 12）
 
 - 版本号统一升级至 `0.2.2`（构建号 `12`）：`Resources/Info.plist`、`AppMetadata.swift`、`scripts/build_dmg.sh`。
