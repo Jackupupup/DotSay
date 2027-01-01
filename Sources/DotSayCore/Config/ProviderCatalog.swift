@@ -143,6 +143,8 @@ public enum ProviderCatalog {
                 PresetModelOption(modelID: "qwen3-asr-flash-realtime", displayName: "Qwen3-ASR-Flash-Realtime", badge: "流式 · 推荐"),
                 PresetModelOption(modelID: "qwen-audio-3.1-asr-flash-streaming", displayName: "Qwen-Audio-3.1-ASR-Flash-Streaming", badge: "流式"),
                 PresetModelOption(modelID: "fun-asr-realtime", displayName: "Fun-ASR-Realtime", badge: "流式"),
+                PresetModelOption(modelID: "qwen-audio-4-asr-streaming", displayName: "Qwen-Audio-4-ASR-Streaming", badge: "流式"),
+                PresetModelOption(modelID: "paraformer-realtime-v2", displayName: "Paraformer-Realtime-v2", badge: "流式"),
                 PresetModelOption(modelID: "qwen-audio-4-asr", displayName: "Qwen-Audio-4-ASR", badge: "批量 · 新"),
                 PresetModelOption(modelID: "qwen-audio-3.1-asr-flash", displayName: "Qwen-Audio-3.1-ASR-Flash", badge: "批量"),
                 PresetModelOption(modelID: "qwen3-asr-flash", displayName: "Qwen3-ASR-Flash", badge: "批量")

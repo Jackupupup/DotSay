@@ -128,6 +128,7 @@ struct BailianNativeASRTests {
             "volc.seedasr.sauc.duration", "volc.bigasr.sauc.duration", // enable_itn on
             "qwen-audio-4-asr", "qwen-audio-3.1-asr-flash", // native endpoint, written form by default
             "qwen-audio-3.1-asr-flash-streaming", "qwen3-asr-flash-realtime", "fun-asr-realtime",
+            "qwen-audio-4-asr-streaming", "paraformer-realtime-v2",
             "qwen3-asr-flash", // compatible endpoint, ITN left off
             "deepseek-asr" // no ITN parameter
         ]
